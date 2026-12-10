@@ -1,0 +1,3 @@
+# The checkout on Windows is used directly from Linux (WSL2 at /mnt/d/...), and bash rejects
+# CRLF scripts, so keep LF line endings everywhere regardless of core.autocrlf.
+* text=auto eol=lf
