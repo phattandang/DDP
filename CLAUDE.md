@@ -9,7 +9,7 @@ Instructions for AI coding agents working in this repo. Read this first.
 ## Environment facts
 
 - The owner develops on a Windows laptop with no CUDA GPU (Intel UHD 620, 16 GB RAM, 4 cores). Never assume a GPU locally. Code must run on CPU with the `gloo` backend.
-- eBPF tracing needs Linux. The owner uses an Ubuntu VM for collection.
+- eBPF tracing needs Linux. The owner collects in WSL2 (Ubuntu 24.04, distro `Ubuntu-24.04`, disk on D:), with the repo at `/mnt/d/DDP/DDP` and a torch-free venv at `~/.venvs/ddp`. WSL2 runs in a nested pid namespace; see the fixes table in `docs/ebpf.md`.
 - Real training runs on Kaggle (2x T4, about 30 GPU-hours per week, 12-hour sessions). T4 has no bf16, so use `amp: fp16` there.
 - Ask before launching anything heavy (long training, big downloads, paid compute).
 
@@ -28,7 +28,7 @@ torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config configs/age
 
 ## Status (read before trusting anything)
 
-The scaffold was generated in a sandbox without PyTorch. Verified there: the torch-free modules (metrics, splits, tokenization, parsing, session extraction, synthetic data, dataset building, reports). NOT verified: everything that imports torch (trainer, model, evaluate, DDP equivalence and resume tests) and `scripts/ebpf/trace.bt` plus `collect.py` on a real kernel. First task in a fresh clone: run `pytest` and fix whatever fails, then run the bpftrace sanity check in `docs/ebpf.md`.
+The scaffold was generated in a sandbox without PyTorch. Verified there: the torch-free modules (metrics, splits, tokenization, parsing, session extraction, synthetic data, dataset building, reports). Verified on 2026-12-10: `scripts/ebpf/trace.bt`, `collect.py`, parsing and session extraction on a real kernel (WSL2 6.18, bpftrace 0.20.2), and the torch-free test suite. NOT verified: everything that imports torch (trainer, model, evaluate, DDP equivalence and resume tests). First task in a fresh clone: run `pytest` and fix whatever fails, then run the bpftrace sanity check in `docs/ebpf.md` on any new collection machine.
 
 ## Non-negotiable conventions
 

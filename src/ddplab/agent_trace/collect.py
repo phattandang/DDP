@@ -24,7 +24,49 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ddplab.agent_trace.sessions import root_marker
+
 DEFAULT_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "ebpf" / "trace.bt"
+BTF_PATH = "/sys/kernel/btf/vmlinux"
+
+
+def _touch_marker(path: str):
+    """preexec_fn for the workload: runs in the child after fork, before exec.
+
+    The open fails (the path never exists) but bpftrace still records the attempt with the
+    child's pid as the kernel sees it, which is how sessions.py finds the root process.
+    """
+
+    def touch() -> None:
+        try:
+            os.close(os.open(path, os.O_RDONLY))
+        except OSError:
+            pass
+
+    return touch
+
+
+def bpftrace_command(
+    script: str,
+    release: str | None = None,
+    modules_root: str = "/lib/modules",
+    btf_path: str = BTF_PATH,
+) -> list[str]:
+    """Build the sudo + bpftrace command line.
+
+    bpftrace 0.20 compiles tracepoint argument structs against kernel headers whenever
+    /lib/modules/<release>/build exists, and fails ("kconfig.h not found") if that tree is
+    incomplete instead of falling back to BTF. WSL2 ships exactly such a partial tree. When the
+    headers are unusable but the kernel exposes BTF, an empty BPFTRACE_KERNEL_SOURCE makes
+    bpftrace skip headers and use BTF. sudo resets the environment, so the variables are set
+    through `env` after sudo rather than in our own process.
+    """
+    release = release or platform.release()
+    kconfig = os.path.join(modules_root, release, "build", "include", "linux", "kconfig.h")
+    cmd = ["sudo", "-n"]
+    if not os.path.exists(kconfig) and os.path.exists(btf_path):
+        cmd += ["env", "BPFTRACE_KERNEL_SOURCE=", "BPFTRACE_KERNEL_BUILD="]
+    return cmd + ["bpftrace", script]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,17 +95,19 @@ def main(argv: list[str] | None = None) -> int:
 
     trace_f = open(out / "trace.tsv", "wb")
     err_f = open(out / "bpftrace.err", "wb")
-    tracer = subprocess.Popen(
-        ["sudo", "-n", "bpftrace", args.script], stdout=trace_f, stderr=err_f
-    )
+    tracer = subprocess.Popen(bpftrace_command(args.script), stdout=trace_f, stderr=err_f)
     time.sleep(args.warmup)
     if tracer.poll() is not None:
         err = (out / "bpftrace.err").read_text(errors="replace")[-500:]
-        sys.exit(f"bpftrace exited early (did you run `sudo -v` first?):\n{err}")
+        sys.exit(
+            "bpftrace exited early (sudo credentials not cached with `sudo -v`, "
+            f"or the probe script failed to compile):\n{err}"
+        )
 
+    marker = root_marker(run_id)
     t_start = time.monotonic_ns()
-    work = subprocess.Popen(cmd)
-    root_pid = work.pid
+    work = subprocess.Popen(cmd, preexec_fn=_touch_marker(marker))
+    root_pid = work.pid  # pid in our namespace; sessions.resolve_root_pid finds the traced one
     try:
         exit_code = work.wait(timeout=args.timeout)
     except subprocess.TimeoutExpired:
@@ -89,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         "host": args.host,
         "cmd": cmd,
         "root_pid": root_pid,
+        "root_marker": marker,
         "t_start_ns": t_start,
         "t_end_ns": t_end,
         "exit_code": exit_code,

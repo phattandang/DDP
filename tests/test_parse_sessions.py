@@ -46,6 +46,21 @@ def test_load_run_end_to_end(tmp_path):
     assert s.label == "agent" and s.y == 1 and len(s.events) == 6
 
 
+def test_load_run_finds_root_through_marker_in_pid_namespace(tmp_path):
+    # WSL2/containers: the collector saw pid 42, the kernel trace calls the same process 1000
+    marker = "/ddp-lab-root-marker/r1"
+    trace = TRACE.replace("110\texec", f"108\topen\t1000\t1000\tpython3\t{marker}\t\n110\texec")
+    (tmp_path / "trace.tsv").write_text(trace)
+    meta = {
+        "run_id": "r1", "label": "agent", "category": "agent", "workload": "w", "host": "h",
+        "root_pid": 42, "root_marker": marker, "t_start_ns": 105, "t_end_ns": 200,
+    }  # fmt: skip
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    s = load_run(str(tmp_path))
+    assert {e.pid for e in s.events} == {1000, 1001}
+    assert len(s.events) == 6  # the marker open itself is dropped
+
+
 def test_windows():
     assert windows(3, 4, 2) == [(0, 3)]
     assert windows(10, 4, 2) == [(0, 4), (2, 6), (4, 8), (6, 10)]

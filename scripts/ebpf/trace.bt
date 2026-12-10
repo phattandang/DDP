@@ -12,8 +12,8 @@
  *   connect a1 = file descriptor (destination address is a TODO, see docs/ebpf.md)
  *
  * Run through `agent-trace collect`, which handles sudo, timing and metadata. Needs root.
- * NOTE: written for bpftrace 0.20+ on Ubuntu 22.04/24.04. Not yet tested on a real kernel by
- * the scaffold author, so run the sanity check in docs/ebpf.md first.
+ * Verified 2026-12-10 with bpftrace 0.20.2 on WSL2 kernel 6.18 (Ubuntu 24.04). Other kernels
+ * may differ in tracepoint fields: run the sanity check in docs/ebpf.md on each new machine.
  */
 
 BEGIN
@@ -28,7 +28,13 @@ tracepoint:sched:sched_process_exec
 
 tracepoint:sched:sched_process_fork
 {
-  printf("%llu\tfork\t%d\t%d\t%s\t%d\t%s\n", nsecs, pid, tid, comm, args->child_pid, args->child_comm);
+  /*
+   * a2 is the child's comm. At fork time it is always a copy of the parent's comm (it only
+   * changes at exec), so print `comm` instead of args->child_comm: that field changed from
+   * char[16] to a __data_loc string in newer kernels (seen on 6.18), which bpftrace 0.20
+   * reads as an integer and refuses to compile.
+   */
+  printf("%llu\tfork\t%d\t%d\t%s\t%d\t%s\n", nsecs, pid, tid, comm, args->child_pid, comm);
 }
 
 tracepoint:sched:sched_process_exit

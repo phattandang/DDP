@@ -1,25 +1,43 @@
 # Collecting eBPF traces
 
-eBPF needs Linux. Use an Ubuntu 22.04 or 24.04 VM (VirtualBox, Hyper-V, Multipass, or a cloud VM). Give it 4 to 6 GB of RAM. WSL2's stock kernel may not support the tracepoints used here, so a full VM is the safer route.
+eBPF needs Linux. Two working options:
 
-## Setup in the VM
+- **WSL2 with Ubuntu 24.04 (what the owner uses).** Verified on 2026-12-10: WSL kernel 6.18.58.1, bpftrace 0.20.2. Install with `wsl --install -d Ubuntu-24.04 --location D:\WSL\Ubuntu-24.04` to keep the virtual disk off a small C: drive.
+- **A full VM** (VirtualBox, VMware, Multipass, or a cloud VM) with Ubuntu 22.04 or 24.04 and 4 to 6 GB of RAM. Windows 11 Home has no Hyper-V, so use VirtualBox or VMware there. A second machine type is useful later for host-generalization splits.
+
+## Setup (WSL2 or VM)
 
 ```bash
 sudo apt update
-sudo apt install -y bpftrace linux-headers-$(uname -r) python3-venv git
-git clone <your repo url> && cd ddp-lab
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e .            # collection needs no torch
+sudo apt install -y bpftrace python3-venv python3-pip git
+# full VM only, and only if /sys/kernel/btf/vmlinux is missing: sudo apt install -y linux-headers-$(uname -r)
+python3 -m venv ~/.venvs/ddp && source ~/.venvs/ddp/bin/activate
+cd /mnt/d/DDP/DDP           # WSL: use the Windows checkout directly; on a VM, git clone instead
+pip install --no-deps -e . && pip install numpy pyyaml pytest ruff   # collection needs no torch
 ```
 
-## Sanity check first (the probe script has not been run on a real kernel yet)
+Keep workload repos inside the Linux filesystem (`~/work/...`), never under `/mnt/c` or `/mnt/d`: those paths pollute the path tokens and go through a slow file bridge.
+
+## Sanity check
 
 ```bash
 sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat { @[comm] = count(); } interval:s:3 { exit(); }'
-sudo bpftrace scripts/ebpf/trace.bt | head -20     # Ctrl-C after a few lines
+sudo -v
+agent-trace collect --label benign --category other --workload sanity_check --out /tmp/ddp_raw -- \
+  bash -c 'for i in 1 2 3; do cat /etc/hostname; ls /tmp; done'
+python -c "from ddplab.agent_trace.sessions import load_run; import glob; \
+  s = load_run(glob.glob('/tmp/ddp_raw/*/')[0]); print(len(s.events), sorted({e.comm for e in s.events}))"
 ```
 
-You should see tab separated lines like `123456789\topen\t4242\t4242\tbash\t/etc/passwd\t`. If a probe fails to attach, fix `scripts/ebpf/trace.bt` (kernel versions differ in tracepoint field names) and record the change here.
+The session should contain only `bash`, `cat` and `ls` events. If a probe fails to compile or attach, fix `scripts/ebpf/trace.bt` (kernel versions differ in tracepoint fields) and record the change below.
+
+## Kernel and platform fixes (record every change here)
+
+| date | problem | fix |
+| --- | --- | --- |
+| 2026-12-10 | WSL2 ships `/lib/modules/<release>/build` pointing at an incomplete header tree. bpftrace 0.20 then fails on any `args->...` with `kconfig.h file not found` instead of using BTF. | `collect.bpftrace_command` sets an empty `BPFTRACE_KERNEL_SOURCE`/`BPFTRACE_KERNEL_BUILD` (via `sudo env`) when `kconfig.h` is missing but `/sys/kernel/btf/vmlinux` exists. For manual runs: `sudo BPFTRACE_KERNEL_SOURCE= BPFTRACE_KERNEL_BUILD= bpftrace scripts/ebpf/trace.bt`. |
+| 2026-12-10 | On kernel 6.18, `sched_process_fork` exposes `child_comm` as a `__data_loc` string, which bpftrace 0.20 reads as an integer (`%s specifier expects a value of type string`). | `trace.bt` prints `comm` for the fork's a2. The child's comm equals the parent's at fork time, so the output is unchanged on every kernel. |
+| 2026-12-10 | WSL2 distros (and containers) run in a nested pid namespace. The collector's `Popen.pid` differs from the global pid bpftrace reports, so sessions came out empty. | The collector's child opens a nonexistent marker path (`/ddp-lab-root-marker/<run_id>`) just before exec. `sessions.resolve_root_pid` takes the pid from that traced open; `meta.json` stores it as `root_marker`. The marker event is dropped from the session. |
 
 ## Collect a run
 
