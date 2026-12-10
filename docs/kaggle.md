@@ -1,0 +1,30 @@
+# Training on Kaggle
+
+Kaggle notebooks offer a free dual-T4 option with a weekly GPU quota and per-session limits (check your account page for current numbers). Develop and debug on your laptop first so the GPU hours go to real runs.
+
+## One-time setup
+
+1. Verify your Kaggle account (phone verification is required for GPU access).
+2. Push this repo to GitHub. If it is private, create a fine-grained token with read access and store it as a Kaggle notebook secret named `GITHUB_TOKEN`.
+3. Install the Kaggle CLI on your laptop (`pip install kaggle`) and put your API token where the CLI expects it. Never commit `kaggle.json`.
+
+## Upload data as a private dataset
+
+```bash
+cp scripts/kaggle/dataset-metadata.template.json data/processed/v1/dataset-metadata.json   # edit id and title
+bash scripts/kaggle/push_dataset.sh data/processed/v1 "dataset v1"
+```
+
+Upload the processed dataset (small) rather than raw traces. If you upload raw traces, scrub paths first. Keep the dataset private.
+
+## Run
+
+Open `notebooks/kaggle_train.ipynb` in Kaggle, set Accelerator to GPU T4 x2, attach your dataset, edit the repo URL in the first cell, and run. The notebook clones the repo, installs it without touching Kaggle's preinstalled torch, and launches `torchrun --nproc_per_node=2`.
+
+## Practicalities
+
+- An open interactive session counts against your quota even when idle. Stop it when done.
+- Checkpoints and metrics go to `/kaggle/working`. Use "Save Version" so the outputs persist, then attach them to the next session to resume (the trainer resumes from `last.pt` when it finds one in `train.out_dir`).
+- Use `train.amp=fp16` on T4. Scale the learning rate when you go from 1 to 2 GPUs.
+- If NCCL hangs at startup, try setting `NCCL_P2P_DISABLE=1` as an environment variable for the `torchrun` command.
+- Record every run in `docs/experiment-log.md` with the dataset version printed in `run_info.json`.

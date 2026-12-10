@@ -1,0 +1,47 @@
+#!/usr/bin/env bpftrace
+/*
+ * ddp-lab kernel trace v1.
+ *
+ * Prints one tab separated line per event:
+ *   ts_ns  kind  pid  tid  comm  a1  a2
+ * where pid is the process id (tgid) of the acting task, tid its thread id, and
+ *   exec    a1 = executed file
+ *   fork    a1 = child task id, a2 = child comm
+ *   exit    (per thread; the parser keeps only the main thread)
+ *   open    a1 = file path passed to openat
+ *   connect a1 = file descriptor (destination address is a TODO, see docs/ebpf.md)
+ *
+ * Run through `agent-trace collect`, which handles sudo, timing and metadata. Needs root.
+ * NOTE: written for bpftrace 0.20+ on Ubuntu 22.04/24.04. Not yet tested on a real kernel by
+ * the scaffold author, so run the sanity check in docs/ebpf.md first.
+ */
+
+BEGIN
+{
+  printf("#ddp-lab-trace v1\n");
+}
+
+tracepoint:sched:sched_process_exec
+{
+  printf("%llu\texec\t%d\t%d\t%s\t%s\t\n", nsecs, pid, tid, comm, str(args->filename));
+}
+
+tracepoint:sched:sched_process_fork
+{
+  printf("%llu\tfork\t%d\t%d\t%s\t%d\t%s\n", nsecs, pid, tid, comm, args->child_pid, args->child_comm);
+}
+
+tracepoint:sched:sched_process_exit
+{
+  printf("%llu\texit\t%d\t%d\t%s\t\t\n", nsecs, pid, tid, comm);
+}
+
+tracepoint:syscalls:sys_enter_openat
+{
+  printf("%llu\topen\t%d\t%d\t%s\t%s\t\n", nsecs, pid, tid, comm, str(args->filename));
+}
+
+tracepoint:syscalls:sys_enter_connect
+{
+  printf("%llu\tconnect\t%d\t%d\t%s\t%d\t\n", nsecs, pid, tid, comm, args->fd);
+}

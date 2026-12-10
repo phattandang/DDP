@@ -1,0 +1,34 @@
+# Baseline agent-vs-benign session classifier. Override from the CLI, e.g.
+#   agent-trace train --config configs/agent_trace/baseline.yaml --override train.lr=0.0003
+data:
+  processed_dir: data/processed/synth_v1
+
+model:
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  dropout: 0.1
+
+task:
+  mode: classify        # classify | pretrain (next-event prediction, no labels needed)
+  lm_weight: 0.1        # weight of the next-event loss while classifying
+  balance_classes: true
+  # init_from: runs/pretrain/final.pt   # fine-tune from a pretrained checkpoint
+
+train:
+  epochs: 10
+  batch_size: 16        # per process; global batch = batch_size * number of GPUs
+  lr: 0.001
+  weight_decay: 0.01
+  optimizer: adamw
+  amp: none             # use fp16 on Kaggle T4 GPUs (no bf16 on Turing)
+  num_workers: 0
+  seed: 0
+  out_dir: runs/baseline
+  log_every: 10
+
+eval:
+  batch_size: 64
+  agg: mean             # how to combine window scores into a session score: mean | max
+  threshold: 0.5
+  n_boot: 1000

@@ -1,0 +1,40 @@
+import gzip
+import json
+
+from ddplab.agent_trace.prepare import build_dataset
+from ddplab.agent_trace.sessions import find_runs, load_run
+from ddplab.agent_trace.synth import generate
+
+
+def test_synth_runs_exclude_unrelated_pids(tmp_path):
+    generate(str(tmp_path), n_workloads=2, runs_per_workload=1, seed=0)
+    runs = find_runs(str(tmp_path))
+    assert len(runs) == 10  # 5 categories x 2 workloads x 1 run
+    s = load_run(runs[0])
+    pids = {e.pid for e in s.events}
+    assert 777 not in pids and 900 not in pids  # system noise and the collector are filtered
+
+
+def test_build_dataset_splits_by_workload_without_leakage(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "out"
+    generate(str(raw), n_workloads=6, runs_per_workload=2, seed=1)
+    manifest = build_dataset(str(raw), str(out), max_len=128, stride=64, seed=0)
+
+    assert manifest["n_sessions"] == 60
+    for split in ("train", "val", "test"):
+        assert manifest["sessions_per_split"][split] > 0
+        assert manifest["positives_per_split"][split] > 0  # agents in every split
+
+    splits = json.loads((out / "splits.json").read_text())
+    groups = {name: {g for _, g in pairs} for name, pairs in splits.items()}
+    assert not (groups["train"] & groups["val"])
+    assert not (groups["train"] & groups["test"])
+    assert not (groups["val"] & groups["test"])
+
+    with gzip.open(out / "dataset.json.gz", "rt") as f:
+        data = json.load(f)
+    n = len(data["items"])
+    covered = sorted(i for v in data["splits"].values() for i in v)
+    assert covered == list(range(n))
+    assert all(len(it["ev"]) <= 128 for it in data["items"])
+    assert all(len(it["ev"]) == len(it["comm"]) == len(it["dt"]) for it in data["items"])
