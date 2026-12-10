@@ -28,7 +28,7 @@ torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config configs/age
 
 ## Status (read before trusting anything)
 
-The scaffold was generated in a sandbox without PyTorch. Verified there: the torch-free modules (metrics, splits, tokenization, parsing, session extraction, synthetic data, dataset building, reports). Verified on 2026-12-10: `scripts/ebpf/trace.bt`, `collect.py`, parsing and session extraction on a real kernel (WSL2 6.18, bpftrace 0.20.2), and the torch-free test suite. NOT verified: everything that imports torch (trainer, model, evaluate, DDP equivalence and resume tests). First task in a fresh clone: run `pytest` and fix whatever fails, then run the bpftrace sanity check in `docs/ebpf.md` on any new collection machine.
+The scaffold was generated in a sandbox without PyTorch. Verified there: the torch-free modules (metrics, splits, tokenization, parsing, session extraction, synthetic data, dataset building, reports). Verified on 2026-12-10 in WSL2 (torch 2.15.0+cpu, gloo): `scripts/ebpf/trace.bt`, `collect.py`, parsing and session extraction on a real kernel (6.18, bpftrace 0.20.2); the full `pytest` suite (50 tests, including DDP 1-vs-2-process equivalence and resume); the synthetic pipeline through `torchrun --nproc_per_node=2`. NOT verified: GPU paths (NCCL, `amp: fp16`) on Kaggle, and GitHub CI. First task in a fresh clone: run `pytest` and fix whatever fails, then run the bpftrace sanity check in `docs/ebpf.md` on any new collection machine.
 
 ## Non-negotiable conventions
 
