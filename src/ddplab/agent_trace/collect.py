@@ -1,10 +1,13 @@
 """Record one labelled run: start bpftrace, run a command, stop bpftrace, write metadata.
 
 Linux only. Run as your normal user after `sudo -v` (the script calls `sudo -n bpftrace`), so the
-workload itself does not run as root.
+workload itself does not run as root. Use --as-user to run the workload as a separate
+unprivileged account (ddpwork in docs/ebpf.md): an autonomous agent running as you could reuse
+your cached sudo and reach your files.
 
-    agent-trace collect --label agent --category agent --workload fix_failing_tests \
-        -- claude -p "fix the failing tests in ./repo"
+    agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/repoA \
+        --label agent --category agent --workload agent_fix_failing_tests_repoA \
+        -- claude -p "fix the failing tests"
 
 Output: data/raw/<run_id>/{trace.tsv, meta.json, bpftrace.err}. Traces contain file paths and
 command names, so treat data/ as private (it is git-ignored).
@@ -69,6 +72,36 @@ def bpftrace_command(
     return cmd + ["bpftrace", script]
 
 
+def workload_command(cmd: list[str], as_user: str | None, workdir: str) -> list[str]:
+    """The command that launches the workload, optionally as another user.
+
+    The collector's own cwd (usually the repo under /mnt/d) is not readable by the workload user,
+    so the workload is started from / and moves to `workdir` with `env -C` (env then execs the
+    command in place). The extra sudo and env execs open every session the same way, agent or
+    benign, so they cannot separate the classes.
+    """
+    if as_user is None:
+        return list(cmd)
+    return ["sudo", "-n", "-H", "-u", as_user, "env", "-C", workdir, *cmd]
+
+
+def _stop_workload(work: subprocess.Popen, as_user: str | None) -> None:
+    """Stop a workload that hit --timeout.
+
+    Through sudo, SIGKILL would only kill sudo and orphan the workload (an agent would keep
+    running and spending quota). sudo does relay SIGTERM, so send that first, then kill whatever
+    the workload user still runs. The workload user is reserved for workloads, so this is safe.
+    """
+    work.terminate()
+    try:
+        work.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        work.kill()
+        work.wait()
+    if as_user is not None:
+        subprocess.run(["sudo", "-n", "-u", as_user, "pkill", "-KILL", "-u", as_user], check=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="agent-trace collect", description=__doc__)
     ap.add_argument("--label", required=True, choices=["agent", "benign"])
@@ -80,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--warmup", type=float, default=3.0, help="seconds to let bpftrace attach")
     ap.add_argument("--cooldown", type=float, default=1.0)
     ap.add_argument("--timeout", type=float, default=None, help="kill the workload after N seconds")
+    ap.add_argument("--as-user", default=None, help="run the workload as this user (via sudo -u)")
+    ap.add_argument("--workdir", default=None, help="workload cwd (default: --as-user's home, or .)")
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- <command to run>")
     args = ap.parse_args(argv)
 
@@ -88,6 +123,14 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("give the workload command after --")
     if platform.system() != "Linux":
         sys.exit("collect only works on Linux (use the Ubuntu VM)")
+    import pwd  # Unix only, so imported after the platform check
+
+    if args.as_user is not None:
+        workdir = args.workdir or pwd.getpwnam(args.as_user).pw_dir
+        launch_cwd = "/"  # see workload_command
+    else:
+        workdir = os.path.abspath(args.workdir or ".")
+        launch_cwd = workdir
 
     run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{args.workload}"
     out = Path(args.out) / run_id
@@ -106,13 +149,19 @@ def main(argv: list[str] | None = None) -> int:
 
     marker = root_marker(run_id)
     t_start = time.monotonic_ns()
-    work = subprocess.Popen(cmd, preexec_fn=_touch_marker(marker))
+    work = subprocess.Popen(
+        workload_command(cmd, args.as_user, workdir),
+        cwd=launch_cwd,
+        preexec_fn=_touch_marker(marker),
+    )
     root_pid = work.pid  # pid in our namespace; sessions.resolve_root_pid finds the traced one
+    timed_out = False
     try:
         exit_code = work.wait(timeout=args.timeout)
     except subprocess.TimeoutExpired:
-        work.kill()
-        exit_code = -9
+        timed_out = True
+        _stop_workload(work, args.as_user)
+        exit_code = work.returncode
     t_end = time.monotonic_ns()
 
     time.sleep(args.cooldown)
@@ -137,14 +186,25 @@ def main(argv: list[str] | None = None) -> int:
         "t_start_ns": t_start,
         "t_end_ns": t_end,
         "exit_code": exit_code,
+        "timed_out": timed_out,
         "kernel": platform.release(),
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "user": os.environ.get("USER", ""),
+        "run_as": args.as_user or os.environ.get("USER", ""),
+        "workdir": workdir,
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
     with open(out / "trace.tsv", "rb") as f:
         n_lines = sum(1 for _ in f)
-    print(f"[collect] {run_id}: {n_lines} trace lines, workload exit code {exit_code}")
+    note = " (timed out)" if timed_out else ""
+    print(f"[collect] {run_id}: {n_lines} trace lines, workload exit code {exit_code}{note}")
+    if args.as_user is not None:
+        left = subprocess.run(["pgrep", "-u", args.as_user], capture_output=True, text=True)
+        if left.stdout.strip():
+            print(
+                f"[collect] WARNING: {args.as_user} still runs pids {left.stdout.split()}; "
+                "background processes left by the workload can slow the next run"
+            )
     lost = (out / "bpftrace.err").read_text(errors="replace")
     if "Lost" in lost:
         print("[collect] WARNING: bpftrace reported lost events; see bpftrace.err")

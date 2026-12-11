@@ -56,15 +56,31 @@ The session should contain only `bash`, `cat` and `ls` events. If a probe fails 
 | 2026-12-10 | On kernel 6.18, `sched_process_fork` exposes `child_comm` as a `__data_loc` string, which bpftrace 0.20 reads as an integer (`%s specifier expects a value of type string`). | `trace.bt` prints `comm` for the fork's a2. The child's comm equals the parent's at fork time, so the output is unchanged on every kernel. |
 | 2026-12-10 | WSL2 distros (and containers) run in a nested pid namespace. The collector's `Popen.pid` differs from the global pid bpftrace reports, so sessions came out empty. | The collector's child opens a nonexistent marker path (`/ddp-lab-root-marker/<run_id>`) just before exec. `sessions.resolve_root_pid` takes the pid from that traced open; `meta.json` stores it as `root_marker`. The marker event is dropped from the session. |
 
+## Workload user (run every workload as `ddpwork`)
+
+An agent collected in autonomous mode must not run as you: it could reuse the sudo credentials the collector caches (Ubuntu shares them with every process in the terminal) and read or change your files. Every workload, agent and benign alike, runs as the unprivileged user `ddpwork`:
+
+- `ddpwork`: no password (locked), no sudo, home `/home/ddpwork`, throwaway repos in `/home/ddpwork/work`.
+- `/etc/sudoers.d/ddp-lab-workload`: `pdang ALL=(ddpwork) NOPASSWD: ALL`, so the collector can start programs as `ddpwork` and nothing more.
+- `/etc/wsl.conf` `[automount] options = "umask=077"`: `/mnt/c` and `/mnt/d` are private to `pdang`, so `ddpwork` can neither read nor write Windows files.
+- The agent logs in as `ddpwork` (`sudo -iu ddpwork`, then `claude`). Credentials live in `/home/ddpwork/.claude`.
+- Claude Code is installed system-wide at a pinned version (`npm install -g @anthropic-ai/claude-code@<version>` as root) with the auto-updater off in `/etc/claude-code/managed-settings.json`, so every run uses the same agent version and no update attempts appear in traces.
+
+`collect --as-user ddpwork` launches `sudo -n -H -u ddpwork env -C <workdir> <cmd>`. Every session therefore starts with `sudo` and `env` execs plus a few hundred `sudo` file opens and unix-socket connects, identically in both classes. On `--timeout` the collector sends SIGTERM through sudo, then kills everything `ddpwork` still runs, so a timed-out agent cannot keep running. Do not use `ddpwork` interactively while collecting for the same reason.
+
 ## Collect a run
 
 ```bash
 sudo -v                                   # cache sudo credentials; the collector uses sudo -n
-agent-trace collect --label benign --category ci --workload pytest_loop -- bash -c 'for i in 1 2 3; do pytest -q; done'
-agent-trace collect --label agent --category agent --workload fix_failing_tests -- claude -p "fix the failing tests in ./repo"
+agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/repoA \
+  --label benign --category ci --workload ci_pytest_loop_repoA \
+  -- bash -c 'for i in 1 2 3; do pytest -q; done'
+agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/repoA --timeout 900 \
+  --label agent --category agent --workload agent_fix_failing_tests_repoA \
+  -- claude -p "fix the failing tests"
 ```
 
-Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json` and `bpftrace.err`. The workload runs as your user, only the probe uses sudo. Sessions are extracted later as the launched process and all its descendants.
+Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json` and `bpftrace.err`. Only the probe runs as root; the workload runs as `ddpwork`. Sessions are extracted later as the launched process and all its descendants.
 
 ## Known limits (v1)
 

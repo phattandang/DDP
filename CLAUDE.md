@@ -9,7 +9,7 @@ Instructions for AI coding agents working in this repo. Read this first.
 ## Environment facts
 
 - The owner develops on a Windows laptop with no CUDA GPU (Intel UHD 620, 16 GB RAM, 4 cores). Never assume a GPU locally. Code must run on CPU with the `gloo` backend.
-- eBPF tracing needs Linux. The owner collects in WSL2 (Ubuntu 24.04, distro `Ubuntu-24.04`, disk on D:), with the repo at `/mnt/d/DDP/DDP` and a torch-free venv at `~/.venvs/ddp`. WSL2 runs in a nested pid namespace; see the fixes table in `docs/ebpf.md`.
+- eBPF tracing needs Linux. The owner collects in WSL2 (Ubuntu 24.04, distro `Ubuntu-24.04`, disk on D:), with the repo at `/mnt/d/DDP/DDP` and a torch-free venv at `~/.venvs/ddp`. WSL2 runs in a nested pid namespace; see the fixes table in `docs/ebpf.md`. Workloads run as the unprivileged user `ddpwork` (`collect --as-user ddpwork`), never as the owner: see "Workload user" in `docs/ebpf.md`. Never give `ddpwork` sudo or access to `/mnt`.
 - Real training runs on Kaggle (2x T4, about 30 GPU-hours per week, 12-hour sessions). T4 has no bf16, so use `amp: fp16` there.
 - Ask before launching anything heavy (long training, big downloads, paid compute).
 
