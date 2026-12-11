@@ -18,6 +18,23 @@ pip install --no-deps -e . && pip install numpy pyyaml pytest ruff   # collectio
 
 Keep workload repos inside the Linux filesystem (`~/work/...`), never under `/mnt/c` or `/mnt/d`: those paths pollute the path tokens and go through a slow file bridge.
 
+**WSL only: make it behave like a plain Linux host.** By default WSL puts the Windows PATH into Linux and lets Linux launch Windows `.exe` files, so an agent could call Windows tools and traces would contain WSL-only behaviour no Linux server has. `/etc/wsl.conf` on the collection distro:
+
+```ini
+[boot]
+systemd=true
+command="echo 0 > /proc/sys/fs/binfmt_misc/WSLInterop"
+
+[user]
+default=pdang
+
+[interop]
+enabled=false
+appendWindowsPath=false
+```
+
+Apply with `wsl --terminate Ubuntu-24.04` from Windows, then reopen. `[interop] enabled=false` alone is not enough: WSL still registers the `.exe` handler, so launching a Windows binary hangs instead of failing; the boot command disables the handler. Check: `echo $PATH` has no `/mnt/` entries, and `cat /proc/sys/fs/binfmt_misc/WSLInterop` prints `disabled`. Cost: `cursor .` or `explorer.exe .` no longer work from the Ubuntu terminal.
+
 ## Sanity check
 
 ```bash
