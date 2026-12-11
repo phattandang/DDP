@@ -28,6 +28,49 @@ def test_group_split_is_deterministic():
     assert group_split(groups, labels, seed=3) == group_split(groups, labels, seed=3)
 
 
+def _categories(n_per_benign_category: int = 3):
+    """6 agent workloads plus 4 benign categories, 2 runs per workload."""
+    groups, labels, cats = [], [], []
+    spec = [("agent", 1, 6)] + [(c, 0, n_per_benign_category) for c in ("ci", "batch", "cron", "shell")]
+    for cat, label, n_workloads in spec:
+        for w in range(n_workloads):
+            for _ in range(2):
+                groups.append(f"{cat}_{w}")
+                labels.append(label)
+                cats.append(cat)
+    return groups, labels, cats
+
+
+def test_category_strata_put_every_category_in_every_split():
+    groups, labels, cats = _categories()
+    for seed in range(20):  # label-only stratification misses categories for many of these seeds
+        split = group_split(groups, labels, seed=seed, strata=cats)
+        check_no_leakage(split, groups)
+        for name in ("train", "val", "test"):
+            assert {cats[i] for i in split[name]} == set(cats), f"seed {seed}: {name}"
+
+
+def test_label_only_stratification_can_drop_a_category():
+    # documents why prepare.py passes strata: without it some seed loses a category in test
+    groups, labels, cats = _categories()
+    missing = [
+        seed
+        for seed in range(20)
+        if {cats[i] for i in group_split(groups, labels, seed=seed)["test"]} != set(cats)
+    ]
+    assert missing
+
+
+def test_small_stratum_goes_to_train_with_warning():
+    groups, labels, cats = _categories()
+    groups += ["install_0", "install_0", "install_1"]
+    labels += [0, 0, 0]
+    cats += ["install"] * 3
+    with pytest.warns(UserWarning, match="install"):
+        split = group_split(groups, labels, seed=0, strata=cats)
+    assert all(cats[i] != "install" for i in split["val"] + split["test"])
+
+
 def test_check_no_leakage_raises():
     groups = ["a", "a", "b"]
     with pytest.raises(ValueError):

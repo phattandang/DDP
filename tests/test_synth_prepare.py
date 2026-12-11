@@ -24,6 +24,10 @@ def test_build_dataset_splits_by_workload_without_leakage(tmp_path):
     for split in ("train", "val", "test"):
         assert manifest["sessions_per_split"][split] > 0
         assert manifest["positives_per_split"][split] > 0  # agents in every split
+        # every category, hard negatives included, can be reported on val and test
+        assert set(manifest["categories_per_split"][split]) == {
+            "agent", "ci", "cron", "shell", "batch",
+        }  # fmt: skip
 
     splits = json.loads((out / "splits.json").read_text())
     groups = {name: {g for _, g in pairs} for name, pairs in splits.items()}

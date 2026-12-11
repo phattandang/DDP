@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import json
 import os
+from collections import Counter
 
 from ddplab.agent_trace.schema import LABELS, Session
 from ddplab.agent_trace.sessions import find_runs, load_run, windows
@@ -45,7 +46,9 @@ def build_dataset(
            "session": lambda s: s.session_id}[split_by]  # fmt: skip
     groups = [key(s) for s in sessions]
     labels = [s.y for s in sessions]
-    split = group_split(groups, labels, fracs=fracs, seed=seed)
+    # a host spans many categories, so category is only a group property for the other keys
+    strata = None if split_by == "host" else [s.category for s in sessions]
+    split = group_split(groups, labels, fracs=fracs, seed=seed, strata=strata)
     check_no_leakage(split, groups)
     if split_by == "session":
         print("[prepare] WARNING: splitting by session leaks workloads across splits")
@@ -77,8 +80,9 @@ def build_dataset(
                 }
             )
 
-    version = hashlib.sha256(
-        json.dumps([sorted(s.session_id for s in sessions), vocab_ev.itos, max_len, stride]).encode()
+    assignment = sorted((sessions[i].session_id, name) for name, idxs in split.items() for i in idxs)
+    version = hashlib.sha256(  # includes the split: same sessions, different split = new version
+        json.dumps([assignment, vocab_ev.itos, vocab_comm.itos, max_len, stride]).encode()
     ).hexdigest()[:12]
     manifest = {
         "dataset_version": version,
@@ -94,6 +98,10 @@ def build_dataset(
         "sessions_per_split": {k: len(v) for k, v in split.items()},
         "windows_per_split": {k: len(v) for k, v in item_split.items()},
         "positives_per_split": {k: sum(sessions[i].y for i in v) for k, v in split.items()},
+        "categories_per_split": {
+            k: dict(sorted(Counter(sessions[i].category for i in v).items()))
+            for k, v in split.items()
+        },
     }
 
     os.makedirs(out_dir, exist_ok=True)

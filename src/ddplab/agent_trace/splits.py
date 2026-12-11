@@ -7,6 +7,7 @@ test number measures generalisation to unseen tasks or machines, not memory of o
 from __future__ import annotations
 
 import random
+import warnings
 from collections import defaultdict
 from collections.abc import Sequence
 
@@ -16,30 +17,42 @@ def group_split(
     labels: Sequence[int],
     fracs: tuple[float, float, float] = (0.7, 0.15, 0.15),
     seed: int = 0,
+    strata: Sequence[str] | None = None,
 ) -> dict[str, list[int]]:
-    """Assign whole groups to train/val/test, stratified by label.
+    """Assign whole groups to train/val/test, stratified by label and optionally by `strata`.
 
-    Returns {"train": [...], "val": [...], "test": [...]} of item indices. A group's label is
-    the label of its first member. With fewer than 3 groups for a label, the extra splits stay
-    empty for that label (collect more workloads instead of splitting thinner).
+    Returns {"train": [...], "val": [...], "test": [...]} of item indices. A group's stratum is
+    (label, strata value) of its first member. Pass the category as `strata`: stratifying by
+    label alone can put every workload of a hard-negative category (ci, batch, cron) into train,
+    and then its false positive rate cannot be reported. A stratum with fewer than 3 groups goes
+    entirely to train, with a warning (collect more workloads instead of splitting thinner).
     """
     if abs(sum(fracs) - 1.0) > 1e-6:
         raise ValueError("fracs must sum to 1")
+    if strata is None:
+        strata = [""] * len(groups)
     members: dict[str, list[int]] = defaultdict(list)
-    group_label: dict[str, int] = {}
-    for i, (g, y) in enumerate(zip(groups, labels, strict=True)):
+    group_stratum: dict[str, tuple[int, str]] = {}
+    for i, (g, y, s) in enumerate(zip(groups, labels, strata, strict=True)):
         members[g].append(i)
-        group_label.setdefault(g, y)
+        group_stratum.setdefault(g, (y, s))
 
     rng = random.Random(seed)
     out: dict[str, list[int]] = {"train": [], "val": [], "test": []}
-    for y in sorted(set(group_label.values())):
-        gs = sorted(g for g, lab in group_label.items() if lab == y)
+    for stratum in sorted(set(group_stratum.values())):
+        gs = sorted(g for g, st in group_stratum.items() if st == stratum)
         rng.shuffle(gs)
         n = len(gs)
         n_val = max(1, round(n * fracs[1])) if n >= 3 else 0
         n_test = max(1, round(n * fracs[2])) if n >= 3 else 0
         n_train = n - n_val - n_test
+        if n < 3:
+            label, name = stratum
+            warnings.warn(
+                f"stratum label={label} {name!r} has only {n} group(s): all go to train, so it "
+                "is missing from val and test",
+                stacklevel=2,
+            )
         for k, g in enumerate(gs):
             split = "train" if k < n_train else ("val" if k < n_train + n_val else "test")
             out[split].extend(members[g])

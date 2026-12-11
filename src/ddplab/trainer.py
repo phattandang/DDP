@@ -6,6 +6,8 @@ Design rules (also listed in CLAUDE.md):
 * The sampler is re-seeded every epoch with set_epoch, so shuffling differs between epochs but
   is identical across runs with the same seed.
 * Checkpoints are written atomically by rank 0 once per epoch and `resume=True` picks them up.
+  They hold every rank's RNG state and the AMP scaler, so a resumed run with the same world
+  size matches an uninterrupted one exactly, dropout included.
 * Metrics logged here are for monitoring. Final evaluation metrics must be computed from
   gathered predictions (see evaluate.py), never by averaging per-rank numbers.
 """
@@ -14,11 +16,13 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
+import numpy as np
 import torch
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, Dataset
@@ -48,6 +52,29 @@ class TrainConfig:
 
 StepFn = Callable[[torch.nn.Module, Any], torch.Tensor]
 EpochHook = Callable[[int, torch.nn.Module], dict[str, Any] | None]
+
+
+def rng_state() -> dict[str, Any]:
+    """Every RNG training can draw from: dropout and DataLoader worker seeds use torch's, user
+    code may use python's or numpy's. Without these a resumed run diverges from an uninterrupted
+    one. Stored as tensors, tuples and numbers so torch.load(weights_only=True) accepts it.
+    """
+    name, keys, pos, has_gauss, cached = np.random.get_state()
+    return {
+        "python": random.getstate(),
+        "numpy": (name, torch.from_numpy(keys.astype(np.int64)), pos, has_gauss, cached),
+        "torch": torch.get_rng_state(),
+        "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+    }
+
+
+def set_rng_state(state: dict[str, Any]) -> None:
+    random.setstate(state["python"])
+    name, keys, pos, has_gauss, cached = state["numpy"]
+    np.random.set_state((name, keys.cpu().numpy().astype(np.uint32), pos, has_gauss, cached))
+    torch.set_rng_state(state["torch"].cpu())
+    if state["cuda"] and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([s.cpu() for s in state["cuda"]])
 
 
 def build_optimizer(params, cfg: TrainConfig) -> torch.optim.Optimizer:
@@ -114,8 +141,15 @@ class Trainer:
             base.load_state_dict(state["model"])
             opt.load_state_dict(state["opt"])
             start_epoch, global_step = state["epoch"], state["global_step"]
+            if scaler.is_enabled() and state.get("scaler"):
+                scaler.load_state_dict(state["scaler"])
+            rngs = state.get("rng")
+            exact = bool(rngs) and len(rngs) == info.world_size
+            if exact:
+                set_rng_state(rngs[info.rank])  # last RNG-touching step before the loop
             if info.is_main:
-                print(f"[trainer] resumed from epoch {start_epoch}", flush=True)
+                note = "" if exact else " (RNG state not restored: missing or world size changed)"
+                print(f"[trainer] resumed from epoch {start_epoch}{note}", flush=True)
 
         sampler = DistributedSampler(
             self.train_ds,
@@ -199,12 +233,16 @@ class Trainer:
                 print(f"[trainer] {json.dumps(record, default=str)}", flush=True)
                 with open(os.path.join(cfg.out_dir, "metrics.jsonl"), "a", encoding="utf-8") as f:
                     f.write(json.dumps(record, default=str) + "\n")
-                if (epoch + 1) % cfg.ckpt_every_epochs == 0:
+            if (epoch + 1) % cfg.ckpt_every_epochs == 0:
+                rngs = D.all_gather_object(rng_state())  # collective: every rank must call it
+                if info.is_main:
                     self._save(
                         "last.pt",
                         {
                             "model": base.state_dict(),
                             "opt": opt.state_dict(),
+                            "scaler": scaler.state_dict(),
+                            "rng": rngs,  # indexed by rank
                             "epoch": epoch + 1,
                             "global_step": global_step,
                         },
