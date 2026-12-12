@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from ddplab.agent_trace.parse import parse_trace
 from ddplab.agent_trace.sessions import extract_descendants, load_run, windows
 
@@ -59,6 +61,58 @@ def test_load_run_finds_root_through_marker_in_pid_namespace(tmp_path):
     s = load_run(str(tmp_path))
     assert {e.pid for e in s.events} == {1000, 1001}
     assert len(s.events) == 6  # the marker open itself is dropped
+
+
+# shape seen on WSL2: sudo -> sudo (pty relay) -> env, which execs bash in place
+SUDO_TRACE = (
+    "#ddp-lab-trace v1\n"
+    "100\topen\t1197\t1197\tpython3\t/ddp-lab-root-marker/r2\t\n"
+    "101\texec\t1197\t1197\tsudo\t/usr/bin/sudo\t\n"
+    "102\topen\t1197\t1197\tsudo\t/etc/sudoers\t\n"
+    "103\tconnect\t1197\t1197\tsudo\t4\t\n"
+    "104\tfork\t1197\t1197\tsudo\t1198\tsudo\n"
+    "105\tfork\t1198\t1198\tsudo\t1199\tsudo\n"
+    "106\texec\t1199\t1199\tenv\t/usr/bin/env\t\n"
+    "107\topen\t1199\t1199\tenv\t/etc/ld.so.cache\t\n"
+    "108\texec\t1199\t1199\tbash\t/usr/bin/bash\t\n"
+    "109\topen\t1199\t1199\tbash\t/etc/ld.so.cache\t\n"
+    "110\tfork\t1199\t1199\tbash\t1200\tbash\n"
+    "111\texec\t1200\t1200\tcat\t/usr/bin/cat\t\n"
+    "112\topen\t1200\t1200\tcat\t/etc/hostname\t\n"
+    "113\texit\t1200\t1200\tcat\t\t\n"
+    "114\texit\t1199\t1199\tbash\t\t\n"
+    "115\topen\t1197\t1197\tsudo\t/etc/pam.d/sudo\t\n"
+    "116\texit\t1198\t1198\tsudo\t\t\n"
+    "117\texit\t1197\t1197\tsudo\t\t\n"
+)
+SUDO_META = {
+    "run_id": "r2", "label": "benign", "category": "ci", "workload": "w", "host": "h",
+    "root_pid": 42, "root_marker": "/ddp-lab-root-marker/r2", "t_start_ns": 99, "t_end_ns": 200,
+    "launcher": "sudo-env",
+}  # fmt: skip
+
+
+def test_load_run_strips_sudo_env_launcher(tmp_path):
+    (tmp_path / "trace.tsv").write_text(SUDO_TRACE)
+    (tmp_path / "meta.json").write_text(json.dumps(SUDO_META))
+    s = load_run(str(tmp_path))
+    assert {e.comm for e in s.events} == {"bash", "cat"}
+    assert [e.ts for e in s.events] == [108, 109, 110, 111, 112, 113, 114]
+    assert s.events[0].kind == "exec" and s.events[0].a1 == "/usr/bin/bash"
+
+
+def test_launcher_kept_when_meta_has_no_launcher(tmp_path):
+    (tmp_path / "trace.tsv").write_text(SUDO_TRACE)
+    (tmp_path / "meta.json").write_text(json.dumps({**SUDO_META, "launcher": None}))
+    assert "sudo" in {e.comm for e in load_run(str(tmp_path)).events}
+
+
+def test_missing_launcher_execs_drop_the_run(tmp_path):
+    trace = "".join(line + "\n" for line in SUDO_TRACE.splitlines() if "\texec\t1199" not in line)
+    (tmp_path / "trace.tsv").write_text(trace)
+    (tmp_path / "meta.json").write_text(json.dumps(SUDO_META))
+    with pytest.warns(UserWarning, match="launcher"):
+        assert load_run(str(tmp_path)).events == []
 
 
 def test_windows():

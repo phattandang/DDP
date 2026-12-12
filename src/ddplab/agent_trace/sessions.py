@@ -65,6 +65,34 @@ def extract_descendants(
     return out
 
 
+LAUNCHER_SUDO_ENV = "sudo-env"  # meta["launcher"] written by `collect --as-user`
+
+
+def strip_launcher(events: list[Event], run_id: str = "?") -> list[Event]:
+    """Drop the `sudo -u USER env -C DIR CMD` launcher that `collect --as-user` adds.
+
+    The launcher is sudo (about 200 opens and 10 unix-socket connects for its config, PAM and the
+    user database), a sudo child that relays the terminal, then env, which changes directory and
+    execs CMD in its own process. All of it is identical in every session, agent or benign, and
+    it would dominate short sessions. The workload proper starts at the exec that replaces env:
+    keep that process from that exec on, plus its descendants. If the expected execs are missing
+    (lost events), return nothing so the run is skipped instead of kept with the launcher in it.
+    """
+    env_i = next(
+        (i for i, e in enumerate(events) if e.kind == "exec" and e.a1.endswith("/env")), None
+    )
+    target = None
+    if env_i is not None:
+        env_pid = events[env_i].pid
+        target = next(
+            (e for e in events[env_i + 1 :] if e.kind == "exec" and e.pid == env_pid), None
+        )
+    if target is None:
+        warnings.warn(f"{run_id}: launcher execs not found in trace; dropping run", stacklevel=2)
+        return []
+    return extract_descendants(events, target.pid, target.ts, events[-1].ts)
+
+
 def load_run(run_dir: str) -> Session:
     with open(os.path.join(run_dir, "meta.json"), encoding="utf-8") as f:
         meta = json.load(f)
@@ -73,6 +101,8 @@ def load_run(run_dir: str) -> Session:
     kept = extract_descendants(events, root, meta["t_start_ns"], meta["t_end_ns"])
     marker = meta.get("root_marker")
     kept = [e for e in kept if not (e.kind == "open" and e.a1 == marker)]  # collector artifact
+    if meta.get("launcher") == LAUNCHER_SUDO_ENV:
+        kept = strip_launcher(kept, meta.get("run_id", "?"))
     return Session(
         session_id=meta.get("run_id", os.path.basename(run_dir.rstrip("/"))),
         label=meta["label"],

@@ -13,6 +13,41 @@ Labels come from construction: we launch known workloads, so we know the answer.
 | shell | benign | human interactive sessions (record real ones; scripted typing is a poor imitation) |
 | install | benign | `pip install`, `npm install`, `apt` runs |
 
+## Workload environment
+
+Workloads run as the unprivileged user `ddpwork` (see "Workload user" in [ebpf.md](ebpf.md)) on throwaway repos built from templates in `scripts/workloads/repos/`. The templates are versioned, so a workload name always means the same starting code.
+
+| repo | language | starting state |
+| --- | --- | --- |
+| `pyutils` | Python, tests and lint from the repo's own `.venv` | 5 of 11 tests fail (3 bugs), 1 ruff error |
+| `jsutils` | JavaScript, `node --test`, no dependencies | 3 of 7 tests fail (2 bugs) |
+
+`scripts/workloads/ddpwork.sh` manages the environment. Run it as `pdang`:
+
+```bash
+scripts/workloads/ddpwork.sh setup                   # build ~ddpwork/work/<repo> from templates, commit + tag "baseline"
+scripts/workloads/ddpwork.sh snapshot                # save the agent's current state as the clean start state (after login)
+scripts/workloads/ddpwork.sh reset pyutils jsutils   # before EVERY run
+scripts/workloads/ddpwork.sh status
+```
+
+`reset` puts back everything a previous run could have changed, so runs are independent and late runs look like early ones:
+
+- **Agent state:** `~/.claude` and `~/.claude.json` from the snapshot (history, per-project state and memory gone). The live `~/.claude/.credentials.json` is kept, because Claude rotates its tokens and an old copy would break the login.
+- **Home:** entries created since the snapshot (e.g. `~/.gitconfig`, `~/.config`) are removed. Shell dotfiles and `~/.local` are restored. Download caches (`~/.cache`, `~/.npm`) stay.
+- **Repos:** checked out at `baseline` on `main`, other branches, tags and stashes deleted, untracked files removed. `.venv` is rebuilt only if a run changed its packages.
+
+`reset` refuses to run while `claude` is running as `ddpwork`. Re-run `snapshot` only on purpose (for example after a deliberate agent upgrade), and record it in the experiment log, because it changes every later run's starting state.
+
+Per-run routine:
+
+```bash
+sudo -v
+scripts/workloads/ddpwork.sh reset pyutils
+agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/pyutils --timeout 900 \
+  --label benign --category ci --workload ci_pytest_pyutils -- .venv/bin/pytest -q
+```
+
 ## Rules
 
 - **Workload name = the group for splits.** Reusing one name for two different tasks, or two names for the same task, breaks the leakage guarantee. Keep names stable and specific, for example `agent_fix_failing_tests_repoA`.

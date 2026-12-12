@@ -72,15 +72,13 @@ An agent collected in autonomous mode must not run as you: it could reuse the su
 
 ```bash
 sudo -v                                   # cache sudo credentials; the collector uses sudo -n
-agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/repoA \
-  --label benign --category ci --workload ci_pytest_loop_repoA \
-  -- bash -c 'for i in 1 2 3; do pytest -q; done'
-agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/repoA --timeout 900 \
-  --label agent --category agent --workload agent_fix_failing_tests_repoA \
-  -- claude -p "fix the failing tests"
+scripts/workloads/ddpwork.sh reset pyutils    # clean start state before every run (docs/workloads.md)
+agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/pyutils \
+  --label benign --category ci --workload ci_pytest_loop_pyutils \
+  -- bash -c 'for i in 1 2 3; do .venv/bin/pytest -q; done'
 ```
 
-Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json` and `bpftrace.err`. Only the probe runs as root; the workload runs as `ddpwork`. Sessions are extracted later as the launched process and all its descendants.
+Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json` and `bpftrace.err`. Only the probe runs as root; the workload runs as `ddpwork`. Sessions are extracted later as the launched process and all its descendants. For `--as-user` runs (`meta.json` `"launcher": "sudo-env"`), `sessions.strip_launcher` also drops `sudo` and `env`: the session starts at the exec that replaces `env`. On a real pytest run this removed 241 of 580 events, all identical across runs.
 
 ## Known limits (v1)
 

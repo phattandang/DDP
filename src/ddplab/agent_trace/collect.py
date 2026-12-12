@@ -27,7 +27,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ddplab.agent_trace.sessions import root_marker
+from ddplab.agent_trace.sessions import LAUNCHER_SUDO_ENV, root_marker
 
 DEFAULT_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "ebpf" / "trace.bt"
 BTF_PATH = "/sys/kernel/btf/vmlinux"
@@ -192,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         "user": os.environ.get("USER", ""),
         "run_as": args.as_user or os.environ.get("USER", ""),
         "workdir": workdir,
+        "launcher": LAUNCHER_SUDO_ENV if args.as_user is not None else None,
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
     with open(out / "trace.tsv", "rb") as f:
