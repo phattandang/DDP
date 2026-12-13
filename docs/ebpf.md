@@ -79,11 +79,30 @@ agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/pyutils \
   -- bash -c 'for i in 1 2 3; do .venv/bin/pytest -q; done'
 ```
 
-Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json` and `bpftrace.err`. Only the probe runs as root; the workload runs as `ddpwork`. Sessions are extracted later as the launched process and all its descendants. For `--as-user` runs (`meta.json` `"launcher": "sudo-env"`), `sessions.strip_launcher` also drops `sudo` and `env`: the session starts at the exec that replaces `env`. On a real pytest run this removed 241 of 580 events, all identical across runs.
+An agent run, as in the pilot:
+
+```bash
+scripts/workloads/ddpwork.sh reset pyutils
+PROMPT="The tests in this repository are failing. Find and fix the bugs in the source code so that all tests pass. Run the tests with .venv/bin/pytest -q."
+agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/pyutils --timeout 900 \
+  --label agent --category agent --workload agent_claude_fix_tests_pyutils \
+  --meta agent=claude-code --meta agent_version="$(claude --version)" --meta prompt="$PROMPT" \
+  --post-check '.venv/bin/pytest -q' \
+  -- claude -p "$PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
+```
+
+- The workload's stdin is `/dev/null` and its stdout and stderr go to `workload.log` in the run folder (for `claude -p --output-format stream-json`, the full transcript). Nothing can wait for input, and every run sees the same non-terminal output.
+- `--post-check CMD` runs as the workload user after tracing stops, so it is not in the trace. `meta.json` `post_check` keeps its exit code and last lines: whether the run did what the task asked.
+- `--meta KEY=VALUE` (repeatable) lands in `meta.json` `extra`. Record the agent and its version on every agent run.
+- `meta.json` also has wall-clock start and end (`t_start_wall_ns`, `t_end_wall_ns`) for lining up timestamped agent logs with the trace, and `truncated_fields`: strings still cut at `max_strlen` (should be 0; the collector warns otherwise).
+
+Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json`, `bpftrace.err` and `workload.log`. Only the probe runs as root; the workload runs as `ddpwork`. Sessions are extracted later as the launched process and all its descendants. For `--as-user` runs (`meta.json` `"launcher": "sudo-env"`), `sessions.strip_launcher` also drops `sudo` and `env`: the session starts at the exec that replaces `env`. On a real pytest run this removed 241 of 580 events, all identical across runs.
 
 ## Known limits (v1)
 
 - **Lost events.** bpftrace drops events under heavy load and prints "Lost N events" into `bpftrace.err`. The collector warns. If it happens often, narrow the probes or batch the workload.
 - **No network destination.** `connect` records only the file descriptor. Adding the destination address (agents talk to LLM APIs) is the most valuable next probe change.
+- **No argv.** `exec` records the program path only. The pilot agent session had 30 `git` execs; the trace cannot say what they did.
+- **Path length.** Strings are capped at 200 bytes (bpftrace 0.20's maximum). Longer paths are still cut; `truncated_fields` in `meta.json` counts them.
 - **Descendants only.** Events from daemons started outside the workload's process tree are not part of the session.
 - **Clock.** `nsecs` in bpftrace and `time.monotonic_ns()` in Python both use CLOCK_MONOTONIC, which is how the time window in `meta.json` lines up with the trace.
