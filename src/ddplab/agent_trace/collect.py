@@ -31,6 +31,10 @@ from ddplab.agent_trace.sessions import LAUNCHER_SUDO_ENV, root_marker
 
 DEFAULT_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "ebpf" / "trace.bt"
 BTF_PATH = "/sys/kernel/btf/vmlinux"
+# bpftrace cuts strings at 64 bytes by default (63 chars + ".."), which cut a quarter of the file
+# paths in the first real traces and with them the extension that tokenization relies on.
+# 200 is the largest value bpftrace 0.20 accepts.
+MAX_STRLEN = 200
 
 
 def _touch_marker(path: str):
@@ -62,14 +66,29 @@ def bpftrace_command(
     incomplete instead of falling back to BTF. WSL2 ships exactly such a partial tree. When the
     headers are unusable but the kernel exposes BTF, an empty BPFTRACE_KERNEL_SOURCE makes
     bpftrace skip headers and use BTF. sudo resets the environment, so the variables are set
-    through `env` after sudo rather than in our own process.
+    through `env` after sudo rather than in our own process. See MAX_STRLEN for the other one.
     """
     release = release or platform.release()
     kconfig = os.path.join(modules_root, release, "build", "include", "linux", "kconfig.h")
-    cmd = ["sudo", "-n"]
+    cmd = ["sudo", "-n", "env", f"BPFTRACE_MAX_STRLEN={MAX_STRLEN}"]
     if not os.path.exists(kconfig) and os.path.exists(btf_path):
-        cmd += ["env", "BPFTRACE_KERNEL_SOURCE=", "BPFTRACE_KERNEL_BUILD="]
+        cmd += ["BPFTRACE_KERNEL_SOURCE=", "BPFTRACE_KERNEL_BUILD="]
     return cmd + ["bpftrace", script]
+
+
+def count_truncated(trace_path: str, max_strlen: int = MAX_STRLEN) -> int:
+    """Path fields bpftrace cut off: it keeps max_strlen - 1 characters and appends "..".
+
+    Cut paths lose their file extension, which tokenization turns into the path class, so the
+    collector reports how many there are instead of letting them pass silently.
+    """
+    n = 0
+    with open(trace_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            for field in line.rstrip("\n").split("\t")[5:]:
+                if len(field) == max_strlen + 1 and field.endswith(".."):
+                    n += 1
+    return n
 
 
 def workload_command(cmd: list[str], as_user: str | None, workdir: str) -> list[str]:
@@ -83,6 +102,17 @@ def workload_command(cmd: list[str], as_user: str | None, workdir: str) -> list[
     if as_user is None:
         return list(cmd)
     return ["sudo", "-n", "-H", "-u", as_user, "env", "-C", workdir, *cmd]
+
+
+def parse_meta_pairs(pairs: list[str]) -> dict[str, str]:
+    """--meta KEY=VALUE arguments (e.g. agent=claude-code, agent_version=2.1.341) as a dict."""
+    out: dict[str, str] = {}
+    for p in pairs:
+        key, sep, value = p.partition("=")
+        if not sep or not key:
+            raise ValueError(f"--meta needs KEY=VALUE, got {p!r}")
+        out[key] = value
+    return out
 
 
 def _stop_workload(work: subprocess.Popen, as_user: str | None) -> None:
@@ -115,12 +145,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=None, help="kill the workload after N seconds")
     ap.add_argument("--as-user", default=None, help="run the workload as this user (via sudo -u)")
     ap.add_argument("--workdir", default=None, help="workload cwd (default: --as-user's home, or .)")
+    ap.add_argument(
+        "--meta", action="append", default=[], help="KEY=VALUE stored in meta.json extra"
+    )
+    ap.add_argument(
+        "--post-check",
+        default=None,
+        help="shell command run in the workdir after tracing stops (e.g. the test suite); "
+        "its exit code says whether the run achieved its task",
+    )
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- <command to run>")
     args = ap.parse_args(argv)
 
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
     if not cmd:
         ap.error("give the workload command after --")
+    try:
+        extra = parse_meta_pairs(args.meta)
+    except ValueError as e:
+        ap.error(str(e))
     if platform.system() != "Linux":
         sys.exit("collect only works on Linux (use the Ubuntu VM)")
     import pwd  # Unix only, so imported after the platform check
@@ -148,10 +191,17 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     marker = root_marker(run_id)
-    t_start = time.monotonic_ns()
+    # stdin from /dev/null: a workload must never wait for keyboard input (an agent that asks a
+    # question would hang until --timeout). Output goes to a file, so every run sees the same
+    # non-terminal stdout however the collector itself was started.
+    log_f = open(out / "workload.log", "wb")
+    t_start, t_start_wall = time.monotonic_ns(), time.time_ns()
     work = subprocess.Popen(
         workload_command(cmd, args.as_user, workdir),
         cwd=launch_cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=log_f,
+        stderr=subprocess.STDOUT,
         preexec_fn=_touch_marker(marker),
     )
     root_pid = work.pid  # pid in our namespace; sessions.resolve_root_pid finds the traced one
@@ -162,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
         timed_out = True
         _stop_workload(work, args.as_user)
         exit_code = work.returncode
-    t_end = time.monotonic_ns()
+    t_end, t_end_wall = time.monotonic_ns(), time.time_ns()
+    log_f.close()
 
     time.sleep(args.cooldown)
     tracer.send_signal(signal.SIGINT)  # sudo relays it; bpftrace flushes on SIGINT
@@ -173,6 +224,18 @@ def main(argv: list[str] | None = None) -> int:
         tracer.wait(timeout=10)
     trace_f.close()
     err_f.close()
+
+    check = None
+    if args.post_check is not None:  # after tracing stopped, so it is not part of the session
+        r = subprocess.run(
+            workload_command(["bash", "-c", args.post_check], args.as_user, workdir),
+            cwd=launch_cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
+        check = {"cmd": args.post_check, "exit_code": r.returncode, "tail": tail}
 
     meta = {
         "run_id": run_id,
@@ -185,8 +248,15 @@ def main(argv: list[str] | None = None) -> int:
         "root_marker": marker,
         "t_start_ns": t_start,
         "t_end_ns": t_end,
+        # wall clock at the same instants, to line up timestamped agent logs with the trace
+        "t_start_wall_ns": t_start_wall,
+        "t_end_wall_ns": t_end_wall,
         "exit_code": exit_code,
         "timed_out": timed_out,
+        "post_check": check,
+        "extra": extra,
+        "max_strlen": MAX_STRLEN,
+        "truncated_fields": count_truncated(str(out / "trace.tsv")),
         "kernel": platform.release(),
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "user": os.environ.get("USER", ""),
@@ -198,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     with open(out / "trace.tsv", "rb") as f:
         n_lines = sum(1 for _ in f)
     note = " (timed out)" if timed_out else ""
+    if check is not None:
+        note += f", post-check exit code {check['exit_code']}"
     print(f"[collect] {run_id}: {n_lines} trace lines, workload exit code {exit_code}{note}")
     if args.as_user is not None:
         left = subprocess.run(["pgrep", "-u", args.as_user], capture_output=True, text=True)
@@ -209,6 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     lost = (out / "bpftrace.err").read_text(errors="replace")
     if "Lost" in lost:
         print("[collect] WARNING: bpftrace reported lost events; see bpftrace.err")
+    if meta["truncated_fields"]:
+        print(
+            f"[collect] WARNING: {meta['truncated_fields']} path fields longer than "
+            f"{MAX_STRLEN - 1} chars were cut off by bpftrace"
+        )
     return 0
 
 

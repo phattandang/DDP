@@ -7,6 +7,7 @@ uses fork events, so unrelated system activity captured by the global trace is d
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import warnings
@@ -18,8 +19,21 @@ MARKER_DIR = "/ddp-lab-root-marker"  # never exists; the open attempt is only th
 
 
 def root_marker(run_id: str) -> str:
-    """Path the workload's root process tries to open right before exec (see collect.py)."""
-    return f"{MARKER_DIR}/{run_id}"
+    """Path the workload's root process tries to open right before exec (see collect.py).
+
+    A short hash of the run id rather than the id itself: bpftrace cuts long strings, and a cut
+    marker no longer matches (the first real agent run was lost that way).
+    """
+    return f"{MARKER_DIR}/{hashlib.sha1(run_id.encode()).hexdigest()[:12]}"
+
+
+def _marker_matches(path: str, marker: str) -> bool:
+    """Exact match, or a marker that bpftrace cut off ("<first chars>..") but still long enough
+    to be unambiguous: runs are collected one at a time and matched inside their time window."""
+    if path == marker:
+        return True
+    stem = path[:-2]
+    return path.endswith("..") and len(stem) >= len(MARKER_DIR) + 9 and marker.startswith(stem)
 
 
 def resolve_root_pid(events: list[Event], meta: dict) -> int:
@@ -35,7 +49,8 @@ def resolve_root_pid(events: list[Event], meta: dict) -> int:
     if not marker:
         return meta["root_pid"]
     for e in events:
-        if e.kind == "open" and e.a1 == marker and meta["t_start_ns"] <= e.ts <= meta["t_end_ns"]:
+        in_window = meta["t_start_ns"] <= e.ts <= meta["t_end_ns"]
+        if e.kind == "open" and in_window and _marker_matches(e.a1, marker):
             return e.pid
     warnings.warn(
         f"{meta.get('run_id', '?')}: root marker not in trace (lost events?); "
@@ -100,7 +115,8 @@ def load_run(run_dir: str) -> Session:
     root = resolve_root_pid(events, meta)
     kept = extract_descendants(events, root, meta["t_start_ns"], meta["t_end_ns"])
     marker = meta.get("root_marker")
-    kept = [e for e in kept if not (e.kind == "open" and e.a1 == marker)]  # collector artifact
+    if marker:  # drop the collector's marker open, an artifact of collection
+        kept = [e for e in kept if not (e.kind == "open" and _marker_matches(e.a1, marker))]
     if meta.get("launcher") == LAUNCHER_SUDO_ENV:
         kept = strip_launcher(kept, meta.get("run_id", "?"))
     return Session(

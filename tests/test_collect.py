@@ -1,8 +1,17 @@
-"""bpftrace command construction (no tracing, runs on any OS)."""
+"""Collector helpers: command construction and trace checks (no tracing, runs on any OS)."""
 
-from ddplab.agent_trace.collect import bpftrace_command, workload_command
+import pytest
+
+from ddplab.agent_trace.collect import (
+    MAX_STRLEN,
+    bpftrace_command,
+    count_truncated,
+    parse_meta_pairs,
+    workload_command,
+)
 
 REL = "6.0.0-test"
+BASE = ["sudo", "-n", "env", f"BPFTRACE_MAX_STRLEN={MAX_STRLEN}"]
 
 
 def _btf(tmp_path):
@@ -19,17 +28,32 @@ def _modules(tmp_path, with_kconfig: bool) -> str:
     return str(tmp_path / "modules")
 
 
-def test_usable_headers_leave_bpftrace_alone(tmp_path):
+def test_usable_headers_only_raise_strlen(tmp_path):
     cmd = bpftrace_command("t.bt", REL, _modules(tmp_path, True), _btf(tmp_path))
-    assert cmd == ["sudo", "-n", "bpftrace", "t.bt"]
+    assert cmd == BASE + ["bpftrace", "t.bt"]
 
 
 def test_partial_headers_with_btf_force_btf(tmp_path):
     # the WSL2 case: build/ exists but has no kconfig.h
     cmd = bpftrace_command("t.bt", REL, _modules(tmp_path, False), _btf(tmp_path))
-    assert cmd == [
-        "sudo", "-n", "env", "BPFTRACE_KERNEL_SOURCE=", "BPFTRACE_KERNEL_BUILD=", "bpftrace", "t.bt",
-    ]  # fmt: skip
+    assert cmd == BASE + ["BPFTRACE_KERNEL_SOURCE=", "BPFTRACE_KERNEL_BUILD=", "bpftrace", "t.bt"]
+
+
+def test_no_btf_keeps_default_header_behaviour(tmp_path):
+    cmd = bpftrace_command("t.bt", REL, _modules(tmp_path, False), str(tmp_path / "missing"))
+    assert cmd == BASE + ["bpftrace", "t.bt"]
+
+
+def test_count_truncated_finds_only_cut_fields(tmp_path):
+    cut = "/" + "a" * (MAX_STRLEN - 2) + ".."  # bpftrace keeps MAX_STRLEN - 1 chars, adds ".."
+    p = tmp_path / "trace.tsv"
+    p.write_text(
+        "#ddp-lab-trace v1\n"
+        f"1\topen\t5\t5\tpy\t{cut}\t\n"
+        "2\topen\t5\t5\tpy\t/etc/hosts\t\n"
+        "3\topen\t5\t5\tpy\t/tmp/a..\t\n"  # ends with .. but is short: a real name, not cut
+    )
+    assert count_truncated(str(p)) == 1
 
 
 def test_workload_runs_as_is_without_as_user():
@@ -45,6 +69,8 @@ def test_workload_as_other_user_goes_through_sudo_and_env_chdir():
     ]  # fmt: skip
 
 
-def test_no_btf_keeps_default_behaviour(tmp_path):
-    cmd = bpftrace_command("t.bt", REL, _modules(tmp_path, False), str(tmp_path / "missing"))
-    assert cmd == ["sudo", "-n", "bpftrace", "t.bt"]
+def test_meta_pairs():
+    got = parse_meta_pairs(["agent=claude-code", "agent_version=2.1.341 (Claude Code)", "note="])
+    assert got == {"agent": "claude-code", "agent_version": "2.1.341 (Claude Code)", "note": ""}
+    with pytest.raises(ValueError):
+        parse_meta_pairs(["no-equals-sign"])

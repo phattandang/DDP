@@ -3,7 +3,7 @@ import json
 import pytest
 
 from ddplab.agent_trace.parse import parse_trace
-from ddplab.agent_trace.sessions import extract_descendants, load_run, windows
+from ddplab.agent_trace.sessions import extract_descendants, load_run, root_marker, windows
 
 TRACE = (
     "#ddp-lab-trace v1\n"
@@ -113,6 +113,28 @@ def test_missing_launcher_execs_drop_the_run(tmp_path):
     (tmp_path / "meta.json").write_text(json.dumps(SUDO_META))
     with pytest.warns(UserWarning, match="launcher"):
         assert load_run(str(tmp_path)).events == []
+
+
+def test_root_marker_is_short_and_stable():
+    a = root_marker("20261213T233002_agent_claude_fix_tests_pyutils")
+    assert a == root_marker("20261213T233002_agent_claude_fix_tests_pyutils")
+    assert a != root_marker("20261213T233002_other")
+    assert len(a) < 40  # far below bpftrace's string limit, so it is never cut
+
+
+def test_cut_off_marker_still_finds_root(tmp_path):
+    # the first real agent run: bpftrace cut the old long marker to 63 chars + ".."
+    marker = "/ddp-lab-root-marker/20261213T233002_agent_claude_fix_tests_pyutils"
+    cut = marker[:63] + ".."
+    trace = TRACE.replace("110\texec", f"108\topen\t1000\t1000\tpython3\t{cut}\t\n110\texec")
+    (tmp_path / "trace.tsv").write_text(trace)
+    meta = {
+        "run_id": "r1", "label": "agent", "category": "agent", "workload": "w", "host": "h",
+        "root_pid": 42, "root_marker": marker, "t_start_ns": 105, "t_end_ns": 200,
+    }  # fmt: skip
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    s = load_run(str(tmp_path))
+    assert {e.pid for e in s.events} == {1000, 1001} and len(s.events) == 6
 
 
 def test_windows():

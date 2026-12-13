@@ -18,4 +18,16 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
-(none yet)
+### 2026-12-13 pilot collection (no model trained)
+- Question: does real collection produce usable sessions, and what does an agent session look like next to a benign one?
+- Data: `data/raw/pilot_v0`: `ci_pytest_pyutils` (x2, before and after the string-length fix) and `agent_claude_fix_tests_pyutils` (x1, Claude Code 2.1.341, `-p`, `--dangerously-skip-permissions`), each from `ddpwork.sh reset`. WSL2 kernel 6.18, bpftrace 0.20.2.
+- Result: the agent fixed all 3 bugs (post-check pytest passed) in 4 turns, 3 tool calls, 10.9 s. Its session: 3307 events over 16.5 s, 57 processes, 42 connects, 12 windows of 512. Benign pytest: 339 events, 1 process, 0.5 s, 1 window.
+- What surprised me / what I distrust:
+  - bpftrace's 64-byte string default had cut 25-28% of paths and lost the agent run's root marker. Fixed before any dataset was built (see the fixes table in ebpf.md).
+  - Agent identity is all over the trace: `comm:claude`, `exec:claude`, `open:home_dot:.claude*`, Bun thread names (`Bun Pool 0`). A classifier would learn these first. They must be masked in tokenization before P2; the raw traces keep everything, so nothing needs recollecting.
+  - Few long pauses (2 gaps over 1 s, none over 5 s): the agent's own threads keep doing I/O while waiting on the model, so "waiting for the LLM" is less visible as silence than expected.
+  - Claude Code itself ran `git` 30 times (status checks), more than the agent's tool calls asked for.
+  - The task was too easy (11 s). Real workloads need harder, longer tasks.
+  - Agent sessions span many windows, so session-level (multiple-instance) training is worth building for P2.
+  - The pilot's first benign run and the agent run were collected with the 64-byte limit; do not use them in a dataset.
+- Next step: workload matrix (more repos, harder tasks, the other benign categories), a batch runner, and the network-destination probe.
