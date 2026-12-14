@@ -12,14 +12,54 @@ import gzip
 import hashlib
 import json
 import os
+import random
 from collections import Counter
 
 from ddplab.agent_trace.schema import LABELS, Session
 from ddplab.agent_trace.sessions import find_runs, load_run, windows
-from ddplab.agent_trace.splits import check_no_leakage, group_split
+from ddplab.agent_trace.splits import check_no_leakage, fold_split, group_kfold, group_split
 from ddplab.agent_trace.tokenization import Vocab, session_streams
 
 MIN_EVENTS = 5
+
+
+def load_sessions(raw_dir: str) -> list[Session]:
+    """Every run under raw_dir with enough events to be a session, in a stable order."""
+    sessions: list[Session] = []
+    for run in find_runs(raw_dir):
+        s = load_run(run)
+        if len(s.events) < MIN_EVENTS:
+            print(f"[prepare] skipping {s.session_id}: only {len(s.events)} events")
+            continue
+        sessions.append(s)
+    if not sessions:
+        raise ValueError(f"no usable runs under {raw_dir}")
+    return sessions
+
+
+def split_keys(sessions: list[Session], split_by: str) -> tuple[list[str], list[str] | None]:
+    """Group of every session, and the strata to balance splits by."""
+    key = {"workload": lambda s: s.workload, "host": lambda s: s.host,
+           "session": lambda s: s.session_id}[split_by]  # fmt: skip
+    # a host spans many categories, so category is only a group property for the other keys
+    strata = None if split_by == "host" else [s.category for s in sessions]
+    return [key(s) for s in sessions], strata
+
+
+def permuted_labels(groups: list[str], labels: list[int], seed: int) -> list[int]:
+    """Shuffle labels between groups (every session of a group keeps one label).
+
+    A control: a model trained on these should score at chance. If it does better, something
+    other than the label's meaning (the split, windows of one session in two splits) leaks.
+    """
+    group_label: dict[str, int] = {}
+    for g, y in zip(groups, labels, strict=True):
+        group_label.setdefault(g, y)
+    names = sorted(group_label)
+    shuffled = [group_label[g] for g in names]
+    random.Random(seed).shuffle(shuffled)
+    new = dict(zip(names, shuffled, strict=True))
+    return [new[g] for g in groups]
 
 
 def build_dataset(
@@ -31,31 +71,34 @@ def build_dataset(
     split_by: str = "workload",  # "workload" | "host" | "session" (session leaks: smoke tests only)
     seed: int = 0,
     fracs: tuple[float, float, float] = (0.7, 0.15, 0.15),
+    mask: str = "none",
+    n_folds: int = 0,
+    fold: int = 0,
+    permute_seed: int | None = None,
 ) -> dict:
-    sessions: list[Session] = []
-    for run in find_runs(raw_dir):
-        s = load_run(run)
-        if len(s.events) < MIN_EVENTS:
-            print(f"[prepare] skipping {s.session_id}: only {len(s.events)} events")
-            continue
-        sessions.append(s)
-    if not sessions:
-        raise ValueError(f"no usable runs under {raw_dir}")
-
-    key = {"workload": lambda s: s.workload, "host": lambda s: s.host,
-           "session": lambda s: s.session_id}[split_by]  # fmt: skip
-    groups = [key(s) for s in sessions]
+    """Build one dataset. With n_folds > 0, the split is fold `fold` of a group k-fold (test on
+    it, validate on the next fold, train on the rest) instead of a single group_split. The split
+    depends only on the sessions, split_by and seed, never on the mask, so datasets that differ
+    only in mask hold the same sessions in the same splits and can be compared pairwise.
+    """
+    sessions = load_sessions(raw_dir)
+    groups, strata = split_keys(sessions, split_by)
     labels = [s.y for s in sessions]
-    # a host spans many categories, so category is only a group property for the other keys
-    strata = None if split_by == "host" else [s.category for s in sessions]
-    split = group_split(groups, labels, fracs=fracs, seed=seed, strata=strata)
+    if n_folds:
+        fold_ids = group_kfold(groups, labels, n_folds=n_folds, seed=seed, strata=strata)
+        split = fold_split(fold_ids, fold, n_folds)
+    else:
+        split = group_split(groups, labels, fracs=fracs, seed=seed, strata=strata)
     check_no_leakage(split, groups)
     if split_by == "session":
         print("[prepare] WARNING: splitting by session leaks workloads across splits")
     if not split["train"]:
         raise ValueError("train split is empty; collect more workloads or use another split_by")
+    if permute_seed is not None:
+        labels = permuted_labels(groups, labels, permute_seed)
+        print("[prepare] WARNING: labels shuffled between workloads (control run)")
 
-    streams = [session_streams(s.events) for s in sessions]
+    streams = [session_streams(s.events, mask) for s in sessions]
     train_set = set(split["train"])
     vocab_ev = Vocab.build((streams[i][0] for i in train_set), min_freq=min_freq)
     vocab_comm = Vocab.build((streams[i][1] for i in train_set), min_freq=min_freq)
@@ -71,7 +114,7 @@ def build_dataset(
             items.append(
                 {
                     "sid": s.session_id,
-                    "y": s.y,
+                    "y": labels[i],
                     "category": s.category,
                     "group": groups[i],
                     "ev": ev_ids[a:b],
@@ -82,7 +125,9 @@ def build_dataset(
 
     assignment = sorted((sessions[i].session_id, name) for name, idxs in split.items() for i in idxs)
     version = hashlib.sha256(  # includes the split: same sessions, different split = new version
-        json.dumps([assignment, vocab_ev.itos, vocab_comm.itos, max_len, stride]).encode()
+        json.dumps(
+            [assignment, vocab_ev.itos, vocab_comm.itos, max_len, stride, mask, permute_seed]
+        ).encode()
     ).hexdigest()[:12]
     manifest = {
         "dataset_version": version,
@@ -91,13 +136,17 @@ def build_dataset(
         "max_len": max_len,
         "stride": stride,
         "split_by": split_by,
+        "mask": mask,
+        "n_folds": n_folds,
+        "fold": fold if n_folds else None,
+        "permute_seed": permute_seed,
         "seed": seed,
         "vocab_ev": len(vocab_ev),
         "vocab_comm": len(vocab_comm),
         "labels": LABELS,
         "sessions_per_split": {k: len(v) for k, v in split.items()},
         "windows_per_split": {k: len(v) for k, v in item_split.items()},
-        "positives_per_split": {k: sum(sessions[i].y for i in v) for k, v in split.items()},
+        "positives_per_split": {k: sum(labels[i] for i in v) for k, v in split.items()},
         "categories_per_split": {
             k: dict(sorted(Counter(sessions[i].category for i in v).items()))
             for k, v in split.items()

@@ -1,7 +1,7 @@
 import gzip
 import json
 
-from ddplab.agent_trace.prepare import build_dataset
+from ddplab.agent_trace.prepare import build_dataset, permuted_labels
 from ddplab.agent_trace.sessions import find_runs, load_run
 from ddplab.agent_trace.synth import generate
 
@@ -42,3 +42,24 @@ def test_build_dataset_splits_by_workload_without_leakage(tmp_path):
     assert covered == list(range(n))
     assert all(len(it["ev"]) <= 128 for it in data["items"])
     assert all(len(it["ev"]) == len(it["comm"]) == len(it["dt"]) for it in data["items"])
+
+
+def test_folds_do_not_depend_on_the_mask(tmp_path):
+    raw = tmp_path / "raw"
+    generate(str(raw), n_workloads=3, runs_per_workload=1, seed=2)
+    splits = []
+    for mask in ("none", "launch"):
+        out = tmp_path / mask
+        m = build_dataset(str(raw), str(out), max_len=128, stride=64, mask=mask, n_folds=3, fold=1)
+        assert m["mask"] == mask and m["fold"] == 1 and m["n_folds"] == 3
+        assert m["positives_per_split"]["test"] > 0
+        splits.append(json.loads((out / "splits.json").read_text()))
+    assert splits[0] == splits[1]
+
+
+def test_permuted_labels_keep_one_label_per_group():
+    groups = ["a", "a", "b", "c", "c", "d"]
+    labels = [1, 1, 0, 0, 0, 1]
+    new = permuted_labels(groups, labels, seed=0)
+    assert new[0] == new[1] and new[3] == new[4]
+    assert sorted({g: y for g, y in zip(groups, new, strict=True)}.values()) == [0, 0, 1, 1]

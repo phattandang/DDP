@@ -4,6 +4,15 @@ Granularity is the main design decision here. Raw paths and arguments are far to
 cardinality, so paths are collapsed into coarse classes. Too coarse loses signal, too fine blows
 up the vocabulary. Revisit path_class and event_detail when the first real traces arrive and
 version the change (see docs/experiment-log.md).
+
+Masks hide what a classifier should not be allowed to use, to test what it learns without it:
+  none      tokens as traced.
+  identity  the agent's own names (its program, its runtime's threads, its config files) are
+            renamed to what a Node.js program calls the same thing. A placeholder such as
+            "<agent>" would itself occur only in agent sessions and be just as good a shortcut;
+            the Node.js names occur in benign sessions too, so the rename carries no label.
+  launch    identity, and the steps of how commands are started are dropped from every session:
+            login shell startup (profile files, the locale helpers profile.d runs) and env.
 """
 
 from __future__ import annotations
@@ -26,6 +35,29 @@ _WORK_EXTS = {
     "py", "js", "ts", "tsx", "jsx", "json", "md", "txt", "yaml", "yml", "toml",
     "lock", "sh", "c", "h", "rs", "go", "log", "pyc", "cfg", "ini", "html", "css",
 }  # fmt: skip
+
+MASKS = ("none", "identity", "launch")
+
+# Claude Code's names, after normalization, mapped to the Node.js name for the same role. Found in
+# data/raw/v1 (docs/experiment-log.md, 2026-12-14): "exe" is the claude binary re-executing
+# itself through /proc/self/exe; the rest are Bun's thread pool, DNS, I/O queue, HTTP client and
+# garbage collector threads (the kernel keeps 15 characters of "...Collector Thread").
+IDENTITY_NAMES = {
+    "claude": "node",
+    "claude.exe": "node",
+    "exe": "node",
+    "bun pool #": "libuv-worker",
+    "bun dns #": "libuv-worker",
+    "ioq-#": "libuv-worker",
+    "http client": "node-mainthread",
+    "ollector thread": "node-v8worker",
+}
+# Its config files in the home directory, as path_class names them (before the 20-char cut).
+IDENTITY_HOME_DOTS = {".claude": ".config", ".claude.json": ".config", ".claude.json.tmp.#": ".config"}
+
+# How commands are started: helpers run by a login shell's profile scripts, and env.
+LAUNCH_PROGRAMS = frozenset({"locale-check", "locale", "env"})
+LOGIN_HOME_FILES = frozenset({".bash_profile", ".bash_login", ".profile"})
 
 
 def norm_component(name: str) -> str:
@@ -56,7 +88,26 @@ def _ext_class(filename: str) -> str:
     return ext if ext in _WORK_EXTS else "otherext"
 
 
-def path_class(path: str) -> str:
+def _check_mask(mask: str) -> None:
+    if mask not in MASKS:
+        raise ValueError(f"unknown mask {mask!r}; expected one of {MASKS}")
+
+
+def mask_name(name: str, mask: str = "none") -> str:
+    """A normalized program or thread name, with the agent's own names renamed unless mask is none."""
+    return name if mask == "none" else IDENTITY_NAMES.get(name, name)
+
+
+def _home_rest(path: str) -> list[str] | None:
+    """Path components below the home directory, or None if the path is not under one."""
+    if path.startswith("/home/"):
+        return [p for p in path.split("/")[3:] if p]
+    if path.startswith("/root"):
+        return [p for p in path.split("/")[2:] if p]
+    return None
+
+
+def path_class(path: str, mask: str = "none") -> str:
     if not path:
         return "empty"
     if path.startswith("/proc"):
@@ -71,14 +122,15 @@ def path_class(path: str) -> str:
         return "sysfiles"
     if path.startswith(("/tmp", "/var/tmp", "/run")):
         return "tmp"
-    if path.startswith("/home/") or path.startswith("/root"):
-        parts = path.split("/")
-        rest = parts[3:] if path.startswith("/home/") else parts[2:]
-        rest = [p for p in rest if p]
+    rest = _home_rest(path)
+    if rest is not None:
         if not rest:
             return "home"
         if rest[0].startswith("."):
-            return "home_dot:" + norm_index(norm_component(rest[0]))[:20]
+            name = norm_index(norm_component(rest[0]))
+            if mask != "none":
+                name = IDENTITY_HOME_DOTS.get(name, name)
+            return "home_dot:" + name[:20]
         return "home_work:" + _ext_class(rest[-1])
     if not path.startswith("/"):
         return "rel:" + _ext_class(path)
@@ -91,13 +143,19 @@ def _exec_name(filename: str) -> str:
     return base or "?"
 
 
-def event_detail(e: Event) -> str:
+def event_detail(e: Event, mask: str = "none") -> str:
     if e.kind == "exec":
-        return _exec_name(e.a1)
+        return mask_name(_exec_name(e.a1), mask)
     if e.kind == "open":
-        return path_class(e.a1)
+        return path_class(e.a1, mask)
     if e.kind == "fork":
-        return norm_index(norm_component(e.a2)) if e.a2 else ""
+        # The detail is the child's name, which is always the forking thread's own name (all
+        # 9,784 forks in v1), so it repeats the comm stream. Under a mask, renaming it is not
+        # enough: Node.js forks only from its main thread, Bun from pool threads, so the renamed
+        # pair is new and agent-only. The comm stream still says who forked.
+        if mask != "none" or not e.a2:
+            return ""
+        return norm_index(norm_component(e.a2))
     if e.kind == "connect":
         return connect_detail(e.a1, e.a2)
     if e.kind == "dns":
@@ -105,12 +163,40 @@ def event_detail(e: Event) -> str:
     return ""
 
 
-def event_token(e: Event) -> str:
-    return f"{e.kind}:{event_detail(e)}"
+def event_token(e: Event, mask: str = "none") -> str:
+    return f"{e.kind}:{event_detail(e, mask)}"
 
 
-def comm_token(e: Event) -> str:
-    return norm_index(norm_component(e.comm))
+def comm_token(e: Event, mask: str = "none") -> str:
+    return mask_name(norm_index(norm_component(e.comm)), mask)
+
+
+def _is_login_file(path: str) -> bool:
+    """Files only a login shell reads: /etc/profile, /etc/profile.d/*, ~/.bash_profile and kin."""
+    if path == "/etc/profile" or path.startswith("/etc/profile.d/"):
+        return True
+    rest = _home_rest(path)
+    return rest is not None and len(rest) == 1 and rest[0] in LOGIN_HOME_FILES
+
+
+def drop_launch(events: list[Event]) -> list[Event]:
+    """Drop login shell startup and launch helpers, in agent and benign sessions alike.
+
+    A process is dropped from its exec of a launch helper until it exits or execs something
+    else (env execs the command it wraps, which is kept). The parent's fork stays: shells fork
+    all the time, and its presence alone says nothing about how the child was launched.
+    """
+    program: dict[int, str] = {}
+    out = []
+    for e in events:
+        if e.kind == "exec":
+            program[e.pid] = _exec_name(e.a1)
+        if program.get(e.pid) in LAUNCH_PROGRAMS:
+            continue
+        if e.kind == "open" and _is_login_file(e.a1):
+            continue
+        out.append(e)
+    return out
 
 
 def dt_bucket(delta_ns: int) -> int:
@@ -120,13 +206,18 @@ def dt_bucket(delta_ns: int) -> int:
     return min(N_DT_BUCKETS - 1, int(math.log2(delta_ns / 1000.0)) + 1)
 
 
-def session_streams(events: list[Event]) -> tuple[list[str], list[str], list[int]]:
-    """Return (event tokens, comm tokens, dt buckets), one entry per event."""
+def session_streams(
+    events: list[Event], mask: str = "none"
+) -> tuple[list[str], list[str], list[int]]:
+    """Return (event tokens, comm tokens, dt buckets), one entry per kept event."""
+    _check_mask(mask)
+    if mask == "launch":
+        events = drop_launch(events)
     toks, comms, dts = [], [], []
     prev = None
     for e in events:
-        toks.append(event_token(e))
-        comms.append(comm_token(e))
+        toks.append(event_token(e, mask))
+        comms.append(comm_token(e, mask))
         dts.append(0 if prev is None else dt_bucket(e.ts - prev))
         prev = e.ts
     return toks, comms, dts

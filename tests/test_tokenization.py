@@ -99,3 +99,57 @@ def test_vocab_min_freq_unk_and_roundtrip():
     assert v.itos == ["<pad>", "<unk>", "a"]
     assert v.encode(["a", "b"]) == [2, Vocab.UNK]
     assert Vocab.from_json(v.to_json()).itos == v.itos
+
+
+def _agent_events():
+    return [
+        Event(1, "exec", 10, 10, "claude", "/home/u/.local/bin/claude"),
+        Event(2, "open", 10, 11, "Bun Pool 3", "/home/u/.claude.json"),
+        Event(3, "fork", 10, 12, "HTTP Client", "21", "HTTP Client"),
+        Event(4, "exec", 21, 21, "exe", "/proc/self/exe"),
+        Event(5, "open", 10, 10, "claude", "/home/u/.claude.json.tmp.884.5a7e"),
+        Event(6, "exec", 30, 30, "git", "/usr/bin/git"),
+    ]
+
+
+def test_identity_mask_renames_the_agent_to_node_names():
+    toks, comms, _ = session_streams(_agent_events(), mask="identity")
+    assert toks == [
+        "exec:node", "open:home_dot:.config", "fork:", "exec:node", "open:home_dot:.config",
+        "exec:git",  # other programs keep their names
+    ]  # fmt: skip
+    assert comms == ["node", "libuv-worker", "node-mainthread", "node", "node", "git"]
+
+
+def test_no_mask_keeps_the_agent_names():
+    toks, comms, _ = session_streams(_agent_events())
+    assert toks[:3] == ["exec:claude", "open:home_dot:.claude.json", "fork:http client"]
+    assert comms[:3] == ["claude", "bun pool #", "http client"]
+
+
+def test_launch_mask_drops_login_startup_and_env():
+    events = [
+        Event(1, "open", 5, 5, "bash", "/home/u/.bash_profile"),
+        Event(2, "open", 5, 5, "bash", "/etc/profile.d/01-locale-fix.sh"),
+        Event(3, "open", 5, 5, "bash", "/home/u/.bashrc"),
+        Event(4, "fork", 5, 5, "bash", "11", "bash"),
+        Event(5, "exec", 11, 11, "locale-check", "/usr/bin/locale-check"),
+        Event(6, "open", 11, 11, "locale-check", "/usr/lib/locale/locale-archive"),
+        Event(7, "exit", 11, 11, "locale-check"),
+        Event(8, "exec", 12, 12, "env", "/usr/bin/env"),
+        Event(9, "open", 12, 12, "env", "/etc/ld.so.cache"),
+        Event(10, "exec", 12, 12, "sort", "/usr/bin/sort"),
+        Event(11, "open", 12, 12, "sort", "/home/u/data.txt"),
+        Event(12, "open", 5, 5, "bash", "/home/u/proj/.profile"),  # not in home: kept
+    ]
+    toks, comms, dts = session_streams(events, mask="launch")
+    assert toks == [
+        "open:home_dot:.bashrc", "fork:", "exec:sort", "open:home_work:txt", "open:home_work:otherext",
+    ]  # fmt: skip
+    assert len(comms) == len(dts) == len(toks)
+    assert "locale-check" not in comms and "env" not in comms
+
+
+def test_unknown_mask_raises():
+    with pytest.raises(ValueError, match="unknown mask"):
+        session_streams(_agent_events(), mask="everything")

@@ -1,6 +1,12 @@
 import pytest
 
-from ddplab.agent_trace.splits import check_no_leakage, group_split, time_split
+from ddplab.agent_trace.splits import (
+    check_no_leakage,
+    fold_split,
+    group_kfold,
+    group_split,
+    time_split,
+)
 
 
 def _toy():
@@ -83,3 +89,24 @@ def test_time_split_orders_and_drops_gap():
     assert max(split["train"]) < min(split["val"]) < max(split["val"]) < min(split["test"])
     assert len(split["train"]) + len(split["val"]) + len(split["test"]) < 100  # gap items dropped
     assert min(split["val"]) - max(split["train"]) > 3
+
+
+def test_group_kfold_tests_every_group_once():
+    groups, labels = _toy()  # 6 benign and 6 agent groups, 3 items each
+    folds = group_kfold(groups, labels, n_folds=3, seed=0)
+    tested = []
+    for k in range(3):
+        split = fold_split(folds, k, 3)
+        check_no_leakage(split, groups)
+        assert sorted(i for v in split.values() for i in v) == list(range(len(groups)))
+        for name in ("train", "val", "test"):  # 2 groups of each label per fold
+            assert sum(labels[i] for i in split[name]) == 6, name
+        tested.extend(split["test"])
+    assert sorted(tested) == list(range(len(groups)))
+    assert group_kfold(groups, labels, n_folds=3, seed=0) == folds
+
+
+def test_group_kfold_needs_three_folds():
+    groups, labels = _toy()
+    with pytest.raises(ValueError):
+        group_kfold(groups, labels, n_folds=2)

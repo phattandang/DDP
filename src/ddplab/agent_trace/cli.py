@@ -2,6 +2,10 @@
 
     agent-trace synth --out data/raw/synth            # fake traces to test the pipeline
     agent-trace build-dataset --raw data/raw/synth --out data/processed/synth_v1
+    agent-trace build-dataset --raw data/raw/v1 --out ... --mask identity --n-folds 5 --fold 0
+    agent-trace pool runs/x_f*/eval_test.json --out runs/x_pooled.json   # out-of-fold report
+    agent-trace compare runs/a_pooled.json runs/b_pooled.json             # paired test
+    agent-trace rules --raw data/raw/v1 --out runs/rules                  # one-feature baselines
     agent-trace train --config configs/agent_trace/baseline.yaml
     torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config ...   # DDP
     agent-trace eval --config ... --ckpt runs/baseline/final.pt --split test
@@ -15,7 +19,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+
+from ddplab.agent_trace.tokenization import MASKS
+
+
+def _read_json(paths: list[str]) -> list[dict]:
+    out = []
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            out.append(json.load(f))
+    return out
+
+
+def _write_json(path: str, obj: dict) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,6 +67,26 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--min-freq", type=int, default=2)
     b.add_argument("--split-by", default="workload", choices=["workload", "host", "session"])
     b.add_argument("--seed", type=int, default=0)
+    b.add_argument("--mask", default="none", choices=list(MASKS), help="see tokenization.py")
+    b.add_argument("--n-folds", type=int, default=0, help="group k-fold instead of one split")
+    b.add_argument("--fold", type=int, default=0, help="with --n-folds: the fold to test on")
+    b.add_argument("--permute-seed", type=int, default=None, help="shuffle labels (control)")
+
+    p = sub.add_parser("pool", help="pool per-fold test reports into one, with CIs and slices")
+    p.add_argument("reports", nargs="+", help="eval_test.json of every fold")
+    p.add_argument("--out", required=True)
+    p.add_argument("--n-boot", type=int, default=1000)
+
+    c = sub.add_parser("compare", help="paired test of two pooled reports on the same sessions")
+    c.add_argument("old")
+    c.add_argument("new")
+
+    r = sub.add_parser("rules", help="one-feature rules on the same folds (baselines to beat)")
+    r.add_argument("--raw", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--n-folds", type=int, default=5)
+    r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--n-boot", type=int, default=1000)
 
     for name in ("train", "eval"):
         t = sub.add_parser(name)
@@ -69,9 +110,44 @@ def main(argv: list[str] | None = None) -> int:
         from ddplab.agent_trace.prepare import build_dataset
 
         manifest = build_dataset(
-            args.raw, args.out, args.max_len, args.stride, args.min_freq, args.split_by, args.seed
+            args.raw,
+            args.out,
+            args.max_len,
+            args.stride,
+            args.min_freq,
+            args.split_by,
+            args.seed,
+            mask=args.mask,
+            n_folds=args.n_folds,
+            fold=args.fold,
+            permute_seed=args.permute_seed,
         )
         print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.cmd == "pool":
+        from ddplab.agent_trace.report import pool_reports
+
+        rep = pool_reports(_read_json(args.reports), n_boot=args.n_boot)
+        _write_json(args.out, rep)
+        print(json.dumps({k: v for k, v in rep.items() if k != "sessions"}, indent=2))
+        return 0
+
+    if args.cmd == "compare":
+        from ddplab.agent_trace.report import compare_reports
+
+        old, new = _read_json([args.old, args.new])
+        print(json.dumps(compare_reports(old, new), indent=2))
+        return 0
+
+    if args.cmd == "rules":
+        from ddplab.agent_trace.rules import rule_reports
+
+        reps = rule_reports(args.raw, args.n_folds, args.seed, args.n_boot)
+        for name, rep in reps.items():
+            _write_json(f"{args.out}/{name}.json", rep)
+            m = rep["at_threshold"]
+            print(f"{name:12s} recall {m['recall']:.3f}  fpr {m['fpr']:.3f}")
         return 0
 
     from ddplab.config import load_config

@@ -61,6 +61,56 @@ def group_split(
     return out
 
 
+def group_kfold(
+    groups: Sequence[str],
+    labels: Sequence[int],
+    n_folds: int = 5,
+    seed: int = 0,
+    strata: Sequence[str] | None = None,
+) -> list[int]:
+    """Fold number of every item: whole groups per fold, each stratum spread over the folds.
+
+    For small sets, where one held-out split would test two or three workloads of a class.
+    Every group is tested exactly once over the folds, so out-of-fold scores cover every session
+    and two models can be compared on all of them. Strata as in group_split; groups are dealt
+    round robin, continuing across strata so the folds stay about the same size.
+    """
+    if n_folds < 3:
+        raise ValueError("n_folds must be at least 3 (test, val and train folds)")
+    if strata is None:
+        strata = [""] * len(groups)
+    group_stratum: dict[str, tuple[int, str]] = {}
+    for g, y, s in zip(groups, labels, strata, strict=True):
+        group_stratum.setdefault(g, (y, s))
+    rng = random.Random(seed)
+    fold_of: dict[str, int] = {}
+    dealt = 0
+    for stratum in sorted(set(group_stratum.values())):
+        gs = sorted(g for g, st in group_stratum.items() if st == stratum)
+        rng.shuffle(gs)
+        if len(gs) < n_folds:
+            warnings.warn(
+                f"stratum {stratum!r} has {len(gs)} groups for {n_folds} folds: "
+                "some folds test none of it",
+                stacklevel=2,
+            )
+        for g in gs:
+            fold_of[g] = dealt % n_folds
+            dealt += 1
+    return [fold_of[g] for g in groups]
+
+
+def fold_split(fold_ids: Sequence[int], fold: int, n_folds: int) -> dict[str, list[int]]:
+    """Test on fold `fold`, validate on the next fold, train on the rest."""
+    if not 0 <= fold < n_folds:
+        raise ValueError(f"fold must be in [0, {n_folds})")
+    val_fold = (fold + 1) % n_folds
+    out: dict[str, list[int]] = {"train": [], "val": [], "test": []}
+    for i, f in enumerate(fold_ids):
+        out["test" if f == fold else "val" if f == val_fold else "train"].append(i)
+    return out
+
+
 def time_split(
     times: Sequence[float],
     fracs: tuple[float, float, float] = (0.7, 0.15, 0.15),

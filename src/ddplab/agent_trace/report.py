@@ -26,7 +26,9 @@ def aggregate_sessions(rows: list[tuple], agg: str = "mean") -> list[dict[str, A
         scores = [r[2] for r in rs]
         score = max(scores) if agg == "max" else float(np.mean(scores))
         out.append({"sid": sid, "y": rs[0][1], "score": score, "category": rs[0][3], "group": rs[0][4]})
-    return out
+    # sorted, so a report (bootstrap CIs included) does not depend on the order in which ranks
+    # gathered their rows, i.e. on the number of processes
+    return sorted(out, key=lambda s: s["sid"])
 
 
 def _clean(obj: Any) -> Any:
@@ -95,4 +97,46 @@ def summarize(
             "value": k / n if n else float("nan"),
             "wilson_95": [lo, hi],
         }
+    out["sessions"] = sess  # per-session scores, for pooling folds and paired comparisons
+    return _clean(out)
+
+
+def pool_reports(reports: list[dict[str, Any]], n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:
+    """One report from the test reports of every fold of a group k-fold (out-of-fold scores).
+
+    Each session must be tested in exactly one fold. CIs are clustered by group over all folds.
+    """
+    thresholds = {r["threshold"] for r in reports}
+    if len(thresholds) != 1:
+        raise ValueError(f"reports use different thresholds: {sorted(thresholds)}")
+    rows, seen = [], set()
+    for r in reports:
+        for s in r["sessions"]:
+            if s["sid"] in seen:
+                raise ValueError(f"session {s['sid']} is in more than one report")
+            seen.add(s["sid"])
+            rows.append((s["sid"], s["y"], s["score"], s["category"], s["group"]))
+    out = summarize(rows, agg="mean", threshold=thresholds.pop(), n_boot=n_boot, seed=seed)
+    out["n_reports"] = len(reports)
+    out["versions"] = sorted({r.get("dataset_version", "?") for r in reports})
+    return out
+
+
+def compare_reports(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Paired test of two reports on the same sessions: overall and per category."""
+    a = {s["sid"]: s for s in old["sessions"]}
+    b = {s["sid"]: s for s in new["sessions"]}
+    if set(a) != set(b):
+        raise ValueError("the reports cover different sessions; compare models on the same split")
+    sids = sorted(a)
+    if any(a[s]["y"] != b[s]["y"] for s in sids):
+        raise ValueError("the reports disagree on labels")
+    y = np.array([a[s]["y"] for s in sids])
+    p_old = np.array([a[s]["score"] >= old["threshold"] for s in sids])
+    p_new = np.array([b[s]["score"] >= new["threshold"] for s in sids])
+    cats = np.array([a[s]["category"] for s in sids])
+    out: dict[str, Any] = {"overall": M.paired_comparison(y, p_old, p_new), "slices": {}}
+    for cat in sorted(set(cats.tolist())):
+        idx = cats == cat
+        out["slices"][cat] = M.paired_comparison(y[idx], p_old[idx], p_new[idx])
     return _clean(out)
