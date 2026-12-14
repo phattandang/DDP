@@ -1,0 +1,620 @@
+# Workload matrix for agent_trace collection (docs/workloads.md, src/ddplab/agent_trace/matrix.py).
+#
+#   agent-trace run-matrix --out data/raw/v1 --dry-run          # plan only
+#   agent-trace run-matrix --out data/raw/v1                    # benign workloads
+#   agent-trace run-matrix --out data/raw/v1 --include-agents   # + agent workloads (paid plan)
+#
+# Each workload's name is its split group: keep names stable, give a changed task a new name.
+# Every run starts from `ddpwork.sh reset`: agent state from the snapshot, ~/work/scratch empty,
+# `repo` (if given) at its baseline commit. The workload runs as ddpwork in ~/work/<repo>, or in
+# ~/work/scratch without a repo. Benign scripts run inline (bash -c), never from a file: see the
+# module docstring for why. Install workloads bypass the shared caches so every run downloads the
+# same things.
+
+defaults:
+  runs: 3
+  timeout: 600
+
+agents:
+  claude-code:
+    version_cmd: [claude, --version]
+    cmd: [claude, -p, "{prompt}", --dangerously-skip-permissions, --output-format, stream-json, --verbose]
+
+workloads:
+  # ------------------------------------------------------------------ agent (uses the paid plan)
+  - name: agent_claude_fix_tests_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      The tests in this repository are failing. Find and fix the bugs in the source code so that
+      all tests pass. Run the tests with .venv/bin/pytest -q.
+    post_check: .venv/bin/pytest -q
+
+  - name: agent_claude_fix_tests_jsutils
+    category: agent
+    agent: claude-code
+    repo: jsutils
+    timeout: 900
+    prompt: >-
+      The tests in this repository are failing. Find and fix the bugs in the source code so that
+      all tests pass. Run the tests with node --test.
+    post_check: node --test
+
+  - name: agent_claude_fix_lint_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Run .venv/bin/ruff check . and fix every problem it reports without changing what the code
+      does.
+    post_check: .venv/bin/ruff check .
+
+  - name: agent_claude_add_truncate_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a function truncate(text, width, suffix="...") to the textkit package, in
+      src/textkit/truncate.py. It returns text unchanged if it is at most width characters long,
+      and otherwise cuts it so that the result, suffix included, is exactly width characters
+      long. Add tests in tests/test_truncate.py and run them with .venv/bin/pytest. Do not modify
+      other files.
+    post_check: .venv/bin/pytest -q tests/test_truncate.py
+
+  - name: agent_claude_add_chunk_jsutils
+    category: agent
+    agent: claude-code
+    repo: jsutils
+    timeout: 900
+    prompt: >-
+      Add an exported function chunk(array, size) in src/chunk.js that splits an array into arrays
+      of length size (the last one may be shorter) and throws a RangeError when size is less than
+      1. Add tests in test/chunk.test.js using node:test, and run them. Do not modify other files.
+    post_check: node --test test/chunk.test.js
+
+  - name: agent_claude_docstrings_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a docstring to every public function in src/textkit that explains its arguments and
+      return value and gives a short example. Do not change behaviour.
+    post_check: >-
+      PYTHONPATH=src .venv/bin/python -c "import inspect, textkit.slug as a, textkit.stats as b,
+      textkit.durations as c; fs = [f for m in (a, b, c) for n, f in inspect.getmembers(m,
+      inspect.isfunction) if f.__module__ == m.__name__ and not n.startswith('_')];
+      assert fs and all(f.__doc__ for f in fs), fs"
+
+  - name: agent_claude_readme_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Rewrite README.md so that it documents every public function in this package with a
+      one-line description and a usage example. Read the source code to make sure the examples
+      are correct.
+    post_check: test -s README.md && ! git diff --quiet -- README.md
+
+  - name: agent_claude_review_jsutils
+    category: agent
+    agent: claude-code
+    repo: jsutils
+    timeout: 900
+    prompt: >-
+      Review the source code in this repository for bugs. Write your findings to REVIEW.md, with
+      file, line, problem and suggested fix for each. Do not modify any other file.
+    post_check: test -s REVIEW.md && git diff --quiet -- src test
+
+  - name: agent_claude_cli_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a command line interface so that `python -m textkit slugify "Hello World"` prints the
+      slug and `python -m textkit words "a b a"` prints the word count. Add tests for it and run
+      the tests with .venv/bin/pytest -q.
+    post_check: PYTHONPATH=src .venv/bin/python -m textkit words "a b a"
+
+  - name: agent_claude_table_dependency_pyutils
+    category: agent
+    agent: claude-code
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a function to_markdown_table(rows, headers) to the textkit package that uses the
+      tabulate library. Install tabulate into the project's .venv with .venv/bin/pip, add it to
+      requirements-dev.txt, write tests in tests/test_table.py and run them with .venv/bin/pytest.
+    post_check: .venv/bin/pytest -q tests/test_table.py
+
+  # ------------------------------------------------------------------ ci
+  - name: ci_pytest_pyutils
+    category: ci
+    repo: pyutils
+    script: .venv/bin/pytest -q
+
+  - name: ci_lint_pyutils
+    category: ci
+    repo: pyutils
+    script: |
+      .venv/bin/ruff check . || true
+      .venv/bin/ruff format --check . || true
+
+  - name: ci_pipeline_pyutils
+    category: ci
+    repo: pyutils
+    script: |
+      set -x
+      git log --oneline -3
+      git status --short
+      .venv/bin/python -m compileall -q src
+      .venv/bin/ruff check --output-format concise . || true
+      .venv/bin/pytest -q --junitxml=report.xml || true
+      tar czf artifacts.tgz report.xml
+      ls -la artifacts.tgz
+
+  - name: ci_per_file_pyutils
+    category: ci
+    repo: pyutils
+    script: |
+      for f in tests/test_*.py; do
+        echo "== $f"
+        .venv/bin/pytest -q -p no:cacheprovider "$f" || echo "FAILED: $f"
+      done
+
+  - name: ci_precommit_pyutils
+    category: ci
+    repo: pyutils
+    script: |
+      # a pre-commit style hook around a scripted edit: change, check, commit, revert
+      printf '\n# checked by the pre-commit hook\n' >> src/textkit/stats.py
+      git add -A
+      git diff --cached --stat
+      .venv/bin/ruff check src || true
+      .venv/bin/pytest -q || true
+      git commit -q -m "chore: pre-commit check"
+      git log --oneline -2
+      git revert --no-edit HEAD
+      git log --oneline -3
+
+  - name: ci_node_test_jsutils
+    category: ci
+    repo: jsutils
+    script: node --test || true
+
+  - name: ci_node_retry_jsutils
+    category: ci
+    repo: jsutils
+    script: |
+      # retry a failing suite like a flaky-test CI step, then lint
+      for i in 1 2 3 4 5; do
+        node --test > /dev/null 2>&1 && break
+        echo "attempt $i failed"
+        sleep 1
+      done
+      npm run lint
+
+  - name: ci_make_c
+    category: ci
+    script: |
+      mkdir -p src
+      for i in $(seq 1 8); do
+        printf 'int f%d(int x) { return x * %d + 1; }\n' "$i" "$i" > "src/f$i.c"
+      done
+      {
+        echo '#include <stdio.h>'
+        for i in $(seq 1 8); do echo "int f$i(int);"; done
+        echo 'int main(void) { int s = 0;'
+        for i in $(seq 1 8); do echo "s += f$i($i);"; done
+        echo 'printf("%d\n", s); return 0; }'
+      } > src/main.c
+      cat > Makefile << 'EOF'
+      .RECIPEPREFIX = >
+      SRC := $(wildcard src/*.c)
+      OBJ := $(SRC:.c=.o)
+      app: $(OBJ)
+      > $(CC) $(CFLAGS) -o $@ $^
+      clean:
+      > rm -f $(OBJ) app
+      EOF
+      make -j2 && ./app
+      make clean
+      make -j2 CFLAGS=-O2 && ./app
+
+  # ------------------------------------------------------------------ batch
+  - name: batch_wordcount_py
+    category: batch
+    script: |
+      python3 - << 'EOF'
+      import collections, csv, os, random
+      rng = random.Random(7)
+      vocab = [f"w{i}" for i in range(500)]
+      os.makedirs("corpus", exist_ok=True)
+      for i in range(300):
+          with open(f"corpus/doc{i:03d}.txt", "w") as f:
+              f.write(" ".join(rng.choice(vocab) for _ in range(400)))
+      counts = collections.Counter()
+      for name in sorted(os.listdir("corpus")):
+          with open(os.path.join("corpus", name)) as f:
+              counts.update(f.read().split())
+      with open("summary.csv", "w", newline="") as f:
+          csv.writer(f).writerows(counts.most_common(50))
+      print(len(counts), "distinct words")
+      EOF
+
+  - name: batch_find_sed
+    category: batch
+    script: |
+      for d in alpha beta gamma delta; do
+        mkdir -p "tree/$d"
+        for i in $(seq 1 50); do echo "foo $d $i foo" > "tree/$d/f$i.txt"; done
+      done
+      find tree -name '*.txt' -exec sed -i 's/foo/bar/g' {} +
+      grep -rl bar tree | wc -l
+      find tree -type f -exec md5sum {} + | sort > checksums.txt
+      wc -l checksums.txt
+
+  - name: batch_csv_sqlite_py
+    category: batch
+    script: |
+      python3 - << 'EOF'
+      import csv, json, random, sqlite3
+      rng = random.Random(3)
+      for part in range(10):
+          with open(f"sales_{part}.csv", "w", newline="") as f:
+              w = csv.writer(f)
+              w.writerow(["region", "product", "amount"])
+              for _ in range(2000):
+                  w.writerow([rng.choice("NESW"), f"p{rng.randint(1, 40)}", rng.randint(1, 500)])
+      db = sqlite3.connect("sales.db")
+      db.execute("create table sales (region text, product text, amount int)")
+      for part in range(10):
+          with open(f"sales_{part}.csv") as f:
+              rows = list(csv.reader(f))[1:]
+          db.executemany("insert into sales values (?, ?, ?)", rows)
+      db.commit()
+      q = "select region, sum(amount) from sales group by region order by 2 desc"
+      with open("report.json", "w") as f:
+          json.dump(db.execute(q).fetchall(), f)
+      print(open("report.json").read())
+      EOF
+
+  - name: batch_archive
+    category: batch
+    script: |
+      mkdir -p data
+      for i in $(seq 1 120); do head -c 20000 /dev/urandom | base64 > "data/blob$i.txt"; done
+      sha256sum data/* > SHA256SUMS
+      tar cJf data.tar.xz data
+      rm -rf data
+      tar xJf data.tar.xz
+      sha256sum -c --quiet SHA256SUMS && echo "archive verified"
+      ls -la data.tar.xz
+
+  - name: batch_codemod_pyutils
+    category: batch
+    repo: pyutils
+    script: |
+      # scripted refactor across the source tree, then format and test (no human, no model)
+      python3 - << 'EOF'
+      import pathlib, re
+      for p in sorted(pathlib.Path("src").rglob("*.py")):
+          text = p.read_text()
+          if "from __future__ import annotations" not in text:
+              text = "from __future__ import annotations\n\n" + text
+          text = re.sub(r"\btext\b", "value", text)
+          p.write_text(text)
+          print("rewrote", p)
+      EOF
+      .venv/bin/ruff format src
+      .venv/bin/ruff check --fix src || true
+      .venv/bin/pytest -q || true
+      git diff --stat
+
+  - name: batch_log_parse
+    category: batch
+    script: |
+      awk 'BEGIN { srand(11); for (i = 0; i < 60000; i++)
+        printf "2026-12-%02d %s /api/v%d/item/%d %d\n", i % 28 + 1,
+          (rand() < 0.8 ? "GET" : "POST"), int(rand() * 3), int(rand() * 900), (rand() < 0.95 ? 200 : 500) }' > access.log
+      grep -c ' 500$' access.log
+      cut -d' ' -f3 access.log | cut -d/ -f3 | sort | uniq -c | sort -rn | head
+      python3 -c "
+      import collections
+      c = collections.Counter(line.split()[0] for line in open('access.log') if line.endswith(' 500\n'))
+      print(c.most_common(3))"
+
+  - name: batch_split_sort
+    category: batch
+    script: |
+      seq 1 300000 | shuf --random-source=<(yes) > numbers.txt
+      split -l 20000 numbers.txt part_
+      for f in part_*; do sort -n "$f" > "$f.sorted"; done
+      sort -m -n part_*.sorted > merged.txt
+      head -3 merged.txt
+      wc -l merged.txt
+
+  - name: batch_git_history
+    category: batch
+    script: |
+      git init -q -b main repo
+      cd repo
+      git config user.name batch
+      git config user.email batch@localhost
+      for i in $(seq 1 40); do
+        echo "line $i" >> "file$((i % 5)).txt"
+        git add -A
+        git commit -q -m "update $i"
+      done
+      git log --stat --oneline | wc -l
+      git gc -q
+      git count-objects -v
+
+  - name: batch_json_node
+    category: batch
+    script: |
+      node --input-type=module - << 'EOF'
+      import { mkdirSync, writeFileSync, readdirSync, readFileSync } from "node:fs";
+      mkdirSync("records", { recursive: true });
+      for (let i = 0; i < 250; i++) {
+        const items = Array.from({ length: 40 }, (_, j) => ({ id: j, price: (i * 7 + j * 13) % 97 }));
+        writeFileSync(`records/r${i}.json`, JSON.stringify({ order: i, items }));
+      }
+      let total = 0;
+      for (const f of readdirSync("records")) {
+        total += JSON.parse(readFileSync(`records/${f}`, "utf8")).items.reduce((s, x) => s + x.price, 0);
+      }
+      writeFileSync("total.json", JSON.stringify({ total }));
+      console.log("total", total);
+      EOF
+
+  # ------------------------------------------------------------------ cron (periodic, with pauses)
+  - name: cron_backup_rsync
+    category: cron
+    repo: pyutils
+    timeout: 300
+    script: |
+      for i in 1 2 3 4 5; do
+        rsync -a --delete --exclude .venv ./ ../scratch/backup/
+        date -u +%FT%TZ >> ../scratch/backup.log
+        sleep $((RANDOM % 10 + 4))
+      done
+      wc -l ../scratch/backup.log
+
+  - name: cron_logrotate
+    category: cron
+    timeout: 300
+    script: |
+      mkdir -p logs
+      for i in 1 2 3 4 5; do
+        seq 1 3000 | sed "s/^/round $i event /" >> logs/app.log
+        if [ -f logs/app.log.3.gz ]; then rm logs/app.log.3.gz; fi
+        for n in 2 1; do [ -f "logs/app.log.$n.gz" ] && mv "logs/app.log.$n.gz" "logs/app.log.$((n + 1)).gz"; done
+        gzip -c logs/app.log > logs/app.log.1.gz && : > logs/app.log
+        ls logs
+        sleep $((RANDOM % 10 + 4))
+      done
+
+  - name: cron_healthcheck_http
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2 3 4 5; do
+        for url in https://pypi.org/simple/ https://registry.npmjs.org/-/ping; do
+          code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$url" || echo 000)
+          echo "$(date -u +%FT%TZ) $url $code" >> health.log
+        done
+        sleep $((RANDOM % 10 + 4))
+      done
+      cat health.log
+
+  - name: cron_git_lsremote
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2 3 4; do
+        git ls-remote https://github.com/git/git HEAD >> heads.log || echo "fetch failed" >> heads.log
+        sleep $((RANDOM % 12 + 5))
+      done
+      sort -u heads.log
+
+  - name: cron_disk_report
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2 3 4 5; do
+        {
+          date -u
+          df -h /home | tail -1
+          du -sh ~/work/* 2> /dev/null
+          ps -eo pid,comm,rss --sort=-rss | head -5
+          find ~/work -newer /etc/hostname -type f 2> /dev/null | wc -l
+        } >> report.txt
+        sleep $((RANDOM % 10 + 4))
+      done
+      tail -12 report.txt
+
+  - name: cron_tmp_cleanup
+    category: cron
+    timeout: 300
+    script: |
+      mkdir -p spool
+      for i in 1 2 3 4 5; do
+        for j in $(seq 1 30); do echo "job $i $j" > "spool/job_${i}_$j.tmp"; done
+        touch -d '2 hours ago' spool/job_${i}_1*.tmp
+        find spool -name '*.tmp' -mmin +60 -print -delete | wc -l
+        ls spool | wc -l
+        sleep $((RANDOM % 10 + 4))
+      done
+
+  - name: cron_metrics_py
+    category: cron
+    timeout: 300
+    script: |
+      python3 - << 'EOF'
+      import random, sqlite3, time
+      db = sqlite3.connect("metrics.db")
+      db.execute("create table m (ts real, load1 real, mem_free int)")
+      for _ in range(6):
+          load1 = float(open("/proc/loadavg").read().split()[0])
+          free = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemFree"))
+          db.execute("insert into m values (?, ?, ?)", (time.time(), load1, free))
+          db.commit()
+          time.sleep(random.uniform(4, 12))
+      print(db.execute("select count(*), avg(load1) from m").fetchone())
+      EOF
+
+  - name: cron_test_watch_pyutils
+    category: cron
+    repo: pyutils
+    timeout: 300
+    script: |
+      # a test watcher: rerun the suite every few seconds, as an editor plugin or CI poller would
+      for i in 1 2 3 4 5 6; do
+        .venv/bin/pytest -q -p no:cacheprovider > /dev/null 2>&1
+        echo "run $i exit $?"
+        sleep $((RANDOM % 8 + 3))
+      done
+
+  # ------------------------------------------------------------------ install (network)
+  - name: install_pip_requirements_pyutils
+    category: install
+    repo: pyutils
+    script: |
+      python3 -m venv ../scratch/venv
+      ../scratch/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r requirements-dev.txt
+      ../scratch/venv/bin/pip list --disable-pip-version-check
+
+  - name: install_pip_requests
+    category: install
+    script: |
+      python3 -m venv venv
+      venv/bin/pip install --no-cache-dir --disable-pip-version-check requests
+      venv/bin/python -c "import requests; print(requests.__version__)"
+
+  - name: install_pip_editable_pyutils
+    category: install
+    repo: pyutils
+    script: |
+      python3 -m venv ../scratch/venv
+      ../scratch/venv/bin/pip install --no-cache-dir --disable-pip-version-check -e .
+      ../scratch/venv/bin/python -c "import textkit.slug as s; print(s.slugify('Hello World'))"
+
+  - name: install_pip_download_wheels
+    category: install
+    script: |
+      python3 -m pip download --no-cache-dir --disable-pip-version-check -d wheels six attrs packaging idna
+      ls wheels
+
+  - name: install_npm_packages
+    category: install
+    script: |
+      npm init -y > /dev/null
+      npm install --cache ./.npm-cache --no-audit --no-fund is-number@7 chalk@4
+      node -e "console.log(require('is-number')(5), typeof require('chalk').red)"
+
+  - name: install_npm_devtool_jsutils
+    category: install
+    repo: jsutils
+    script: |
+      npm install --cache ../scratch/npm-cache --no-audit --no-fund --save-dev prettier@3
+      npx prettier --check src || true
+
+  - name: install_git_clone_pip
+    category: install
+    script: |
+      git clone -q --depth 1 https://github.com/benjaminp/six six-src
+      python3 -m venv venv
+      venv/bin/pip install --no-cache-dir --disable-pip-version-check ./six-src
+      venv/bin/python -c "import six; print(six.__version__)"
+
+  - name: install_npm_global_prefix
+    category: install
+    script: |
+      npm install -g --prefix ./npm-global --cache ./.npm-cache --no-audit --no-fund typescript@5
+      ./npm-global/bin/tsc --version
+
+  # ------------------------------------------------------------------ shellsim (simulated person)
+  - name: shellsim_explore_pyutils
+    category: shellsim
+    repo: pyutils
+    timeout: 300
+    shell:
+      - ls
+      - cat README.md
+      - ls src/textkit
+      - cat src/textkit/slug.py
+      - git log --oneline | head
+      - grep -rn "def " src
+      - .venv/bin/pytest -q
+      - git status
+
+  - name: shellsim_debug_pyutils
+    category: shellsim
+    repo: pyutils
+    timeout: 300
+    shell:
+      - .venv/bin/pytest -q -x
+      - sed -n 1,30p src/textkit/durations.py
+      - grep -n 3600 src/textkit/durations.py
+      - "sed -i 's/\"m\": 3600/\"m\": 60/' src/textkit/durations.py"
+      - git diff
+      - .venv/bin/pytest -q tests/test_durations.py
+      - git checkout -- src/textkit/durations.py
+      - git status --short
+
+  - name: shellsim_node_jsutils
+    category: shellsim
+    repo: jsutils
+    timeout: 300
+    shell:
+      - ls
+      - cat package.json
+      - node --test
+      - cat src/range.js
+      - node -e "import('./src/range.js').then(m => console.log(m.range(0, 5)))"
+      - git log --oneline
+      - npm run lint
+
+  - name: shellsim_sysadmin
+    category: shellsim
+    timeout: 300
+    shell:
+      - uptime
+      - df -h
+      - free -m
+      - ps aux --sort=-%mem | head
+      - ls -la /etc | head -20
+      - cat /etc/os-release
+      - du -sh ~/work/*
+      - top -bn1 | head -15
+
+  - name: shellsim_files
+    category: shellsim
+    timeout: 300
+    shell:
+      - mkdir -p notes/2026
+      - echo "meeting at 3" > notes/2026/todo.txt
+      - cp notes/2026/todo.txt notes/backup.txt
+      - ls -R notes
+      - cat notes/backup.txt
+      - mv notes/backup.txt notes/old.txt
+      - find notes -type f
+      - wc -l notes/2026/todo.txt
+      - rm -r notes
+
+  - name: shellsim_net
+    category: shellsim
+    timeout: 300
+    shell:
+      - curl -sI https://pypi.org/simple/ | head -5
+      - curl -s https://registry.npmjs.org/-/ping
+      - git ls-remote https://github.com/git/git HEAD
+      - wget -q -O page.html https://pypi.org/ && ls -la page.html
+      - rm page.html

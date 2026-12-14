@@ -4,7 +4,7 @@
 #
 #   scripts/workloads/ddpwork.sh setup           # (re)build every repo in ~ddpwork/work from templates
 #   scripts/workloads/ddpwork.sh snapshot        # save the agent's current state as the clean start state
-#   scripts/workloads/ddpwork.sh reset REPO...   # clean start state + REPOs back to their baseline commit
+#   scripts/workloads/ddpwork.sh reset [REPO...] # clean start state, empty ~/work/scratch, REPOs at baseline
 #   scripts/workloads/ddpwork.sh status
 #
 # Run `reset` before every collected run, so no run sees what an earlier one left behind
@@ -132,13 +132,19 @@ reset_repo() {
   echo "reset: $name at $(git -C "$r" rev-parse --short HEAD), clean"
 }
 
+reset_scratch() {
+  # workloads that need no repo run in an empty scratch directory (scripts/workloads/matrix.yaml)
+  rm -rf "$WORK/scratch"
+  mkdir -p "$WORK/scratch"
+}
+
 cmd_reset() {
-  [ $# -gt 0 ] || { echo "usage: reset REPO..." >&2; exit 2; }
   [ -f "$GOLDEN/claude.json" ] || { echo "no start state saved; run snapshot first" >&2; exit 1; }
   local pids
   pids=$(claude_running)
   [ -z "$pids" ] || { echo "claude is running as $WU (pids $pids); exit it first" >&2; exit 1; }
   reset_agent_and_home
+  reset_scratch
   for name in "$@"; do reset_repo "$name"; done
 }
 

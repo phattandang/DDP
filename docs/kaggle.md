@@ -17,6 +17,10 @@ bash scripts/kaggle/push_dataset.sh data/processed/v1 "dataset v1"
 
 Upload the processed dataset (small) rather than raw traces. If you upload raw traces, scrub paths first. Keep the dataset private.
 
+## GPU smoke test (no dataset needed)
+
+Run this once before real data exists, and again after changing the trainer. Push the branch you want to test, set `BRANCH` in the first cell, leave `PROCESSED = None`, and run all cells. The notebook builds the synthetic dataset on Kaggle and trains it with `torchrun --nproc_per_node=2` and fp16. It passes when both ranks start (NCCL), the loss is finite every epoch, `final.pt` is written and `eval` prints metrics. This verifies the GPU path (NCCL, `amp: fp16`, GradScaler) that the laptop cannot. Record the outcome in CLAUDE.md's status section. The scores are meaningless (synthetic data); do not log them as results.
+
 ## Run
 
 Open `notebooks/kaggle_train.ipynb` in Kaggle, set Accelerator to GPU T4 x2, attach your dataset, edit the repo URL in the first cell, and run. The notebook clones the repo, installs it without touching Kaggle's preinstalled torch, and launches `torchrun --nproc_per_node=2`.

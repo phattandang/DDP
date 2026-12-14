@@ -2,6 +2,8 @@
 
 Labels come from construction: we launch known workloads, so we know the answer. The hard part is variety. A model trained on three tasks learns those tasks.
 
+Scripted benign workloads are not weak supervision. Weak supervision guesses labels for data nobody controlled (with heuristics or another model), and the guesses are noisy. Here every label is exact, because we chose what ran. What scripting cannot guarantee is realism: every scripted workload comes from one author's idea of what a cron job or a CI step looks like, so a model can learn "written by this matrix" instead of "not an agent". Counter that with variety (different tools, languages, durations, pause patterns), with agent-like negatives on purpose, and by judging the model on slices it was not tuned on. Real data you did not script (your own terminal sessions, real CI logs) is worth more per run than another scripted workload.
+
 ## Categories
 
 | category | label | examples |
@@ -10,8 +12,9 @@ Labels come from construction: we launch known workloads, so we know the answer.
 | ci | benign | `pytest` loops, `npm test`, `make` builds, linters in a loop |
 | batch | benign | fast file-heavy Python or shell scripts (the classic hard negative) |
 | cron | benign | `rsync` or backup jobs on a timer, log rotation, periodic scripts |
-| shell | benign | human interactive sessions (record real ones; scripted typing is a poor imitation) |
-| install | benign | `pip install`, `npm install`, `apt` runs |
+| shell | benign | real human terminal sessions, recorded with `collect --interactive` (see below) |
+| shellsim | benign | a simulated person typing into one interactive bash: think and typing pauses, commands from a list. Kept apart from `shell` so results on real and simulated people are never mixed |
+| install | benign | `pip install`, `npm install` (no `apt`: `ddpwork` has no sudo) |
 
 ## Workload environment
 
@@ -47,6 +50,38 @@ scripts/workloads/ddpwork.sh reset pyutils
 agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/pyutils --timeout 900 \
   --label benign --category ci --workload ci_pytest_pyutils -- .venv/bin/pytest -q
 ```
+
+## The matrix
+
+`scripts/workloads/matrix.yaml` lists every workload, and `agent-trace run-matrix` collects them (resetting before each run). In WSL, as `pdang`:
+
+```bash
+sudo -v
+agent-trace run-matrix --out data/raw/v1 --dry-run          # what would run
+agent-trace run-matrix --out data/raw/v1                    # all benign workloads, `runs` times each
+agent-trace run-matrix --out data/raw/v1 --include-agents   # also agent workloads (uses the agent's paid plan)
+agent-trace run-matrix --out data/raw/v1 --only '^cron_' --runs 1
+```
+
+- **Benign workloads run inline** (`bash -c <script>`), never from a script file in `ddpwork`'s home. A file only benign runs open would give every benign session a token that no agent session has.
+- **Agent workloads need `--include-agents`**, so a benign collection never spends the plan by accident. Each has a `post_check` (tests, lint, a file that must exist) recorded in `meta.json`, so a failed agent run is visible.
+- **Resumable and change-safe.** A run counts toward its workload only if `meta.json` carries the same definition hash (`extra.workload_sha`). Editing a workload starts its count from zero. Collect into a new `--out` after editing, so old and new definitions never share a dataset.
+- **Order.** Round by round, every workload once per round, shuffled within the round. A drift over time (network, caches, updates) then spreads over all categories instead of confounding one.
+- **Agent-like hard negatives on purpose:** `ci_precommit_pyutils` (scripted edit, test, commit), `batch_codemod_pyutils` (regex refactor then tests), `cron_test_watch_pyutils` (tests on a timer) and `shellsim_debug_pyutils` (a person editing a file and rerunning its tests).
+
+## Real shell sessions
+
+Record your own terminal sessions as `ddpwork`; they are the only real human data in the set:
+
+```bash
+sudo -v
+scripts/workloads/ddpwork.sh reset pyutils
+agent-trace collect --interactive --as-user ddpwork --workdir /home/ddpwork/work/pyutils \
+  --label benign --category shell --workload shell_<what_you_do> -- bash -i
+# work normally, then type exit
+```
+
+Give each kind of session its own workload name (for example `shell_debug_pyutils`, `shell_explore_jsutils`), so the split keeps similar sessions together. Nothing typed is recorded, only the kernel events; but file paths you open are, so stay inside `~/work`.
 
 ## Rules
 

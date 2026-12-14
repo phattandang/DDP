@@ -6,6 +6,7 @@
     torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config ...   # DDP
     agent-trace eval --config ... --ckpt runs/baseline/final.pt --split test
     agent-trace collect --label agent --category agent --workload NAME -- <cmd>   # Linux VM only
+    agent-trace run-matrix --out data/raw/v1 --dry-run   # collect scripts/workloads/matrix.yaml
 
 torch is imported lazily so synth/build-dataset/collect work without it.
 """
@@ -23,6 +24,10 @@ def main(argv: list[str] | None = None) -> int:
         from ddplab.agent_trace.collect import main as collect_main
 
         return collect_main(argv[1:])
+    if argv and argv[0] == "run-matrix":
+        from ddplab.agent_trace.matrix import main as matrix_main
+
+        return matrix_main(argv[1:])
 
     ap = argparse.ArgumentParser(prog="agent-trace")
     sub = ap.add_subparsers(dest="cmd", required=True)

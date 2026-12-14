@@ -25,11 +25,12 @@ agent-trace build-dataset --raw data/raw/synth --out data/processed/synth_v1
 agent-trace train --config configs/agent_trace/baseline.yaml
 torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config configs/agent_trace/baseline.yaml
 scripts/workloads/ddpwork.sh reset pyutils jsutils   # in WSL, before every collected run
+agent-trace run-matrix --out data/raw/v1 --dry-run     # in WSL; --include-agents spends the agent's plan: ask first
 ```
 
 ## Status (read before trusting anything)
 
-The scaffold was generated in a sandbox without PyTorch. Verified there: the torch-free modules (metrics, splits, tokenization, parsing, session extraction, synthetic data, dataset building, reports). Verified on 2026-12-10 in WSL2 (torch 2.15.0+cpu, gloo): `scripts/ebpf/trace.bt`, `collect.py`, parsing and session extraction on a real kernel (6.18, bpftrace 0.20.2); the full `pytest` suite (50 tests, including DDP 1-vs-2-process equivalence and resume); the synthetic pipeline through `torchrun --nproc_per_node=2`. NOT verified: GPU paths (NCCL, `amp: fp16`) on Kaggle, and GitHub CI. First task in a fresh clone: run `pytest` and fix whatever fails, then run the bpftrace sanity check in `docs/ebpf.md` on any new collection machine.
+The scaffold was generated in a sandbox without PyTorch. Verified there: the torch-free modules (metrics, splits, tokenization, parsing, session extraction, synthetic data, dataset building, reports). Verified on 2026-12-10 in WSL2 (torch 2.15.0+cpu, gloo): `scripts/ebpf/trace.bt`, `collect.py`, parsing and session extraction on a real kernel (6.18, bpftrace 0.20.2); the full `pytest` suite (50 tests, including DDP 1-vs-2-process equivalence and resume); the synthetic pipeline through `torchrun --nproc_per_node=2`. Verified on 2026-12-13 in WSL2: trace v2 (connect destinations and glibc `getaddrinfo` lookups, see "Network destinations" in `docs/ebpf.md`) for curl, Python, pip, node, git and Claude Code; `agent-trace run-matrix` on the benign workloads of `scripts/workloads/matrix.yaml`. NOT verified: GPU paths (NCCL, `amp: fp16`) on Kaggle, and GitHub CI. First task in a fresh clone: run `pytest` and fix whatever fails, then run the bpftrace sanity check in `docs/ebpf.md` on any new collection machine.
 
 ## Non-negotiable conventions
 
