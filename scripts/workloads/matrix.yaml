@@ -82,13 +82,17 @@ workloads:
     repo: pyutils
     timeout: 900
     prompt: >-
-      Add a docstring to every public function in src/textkit that explains its arguments and
-      return value and gives a short example. Do not change behaviour.
+      Extend the docstring of every public function in src/textkit so that it explains the
+      arguments and the return value and gives a short doctest example (a >>> line with its
+      expected output). Do not change behaviour.
+    # The functions already have one-line docstrings, so the check needs the examples. It does
+    # not run them: the baseline keeps the bugs of the fix_tests task, and "do not change
+    # behaviour" leaves open whether an example shows the intended or the buggy result.
     post_check: >-
       PYTHONPATH=src .venv/bin/python -c "import inspect, textkit.slug as a, textkit.stats as b,
       textkit.durations as c; fs = [f for m in (a, b, c) for n, f in inspect.getmembers(m,
       inspect.isfunction) if f.__module__ == m.__name__ and not n.startswith('_')];
-      assert fs and all(f.__doc__ for f in fs), fs"
+      assert fs and all('>>>' in (f.__doc__ or '') for f in fs), fs"
 
   - name: agent_claude_readme_pyutils
     category: agent
