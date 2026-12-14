@@ -41,12 +41,13 @@ Apply with `wsl --terminate Ubuntu-24.04` from Windows, then reopen. `[interop] 
 sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat { @[comm] = count(); } interval:s:3 { exit(); }'
 sudo -v
 agent-trace collect --label benign --category other --workload sanity_check --out /tmp/ddp_raw -- \
-  bash -c 'for i in 1 2 3; do cat /etc/hostname; ls /tmp; done'
-python -c "from ddplab.agent_trace.sessions import load_run; import glob; \
-  s = load_run(glob.glob('/tmp/ddp_raw/*/')[0]); print(len(s.events), sorted({e.comm for e in s.events}))"
+  bash -c 'for i in 1 2 3; do cat /etc/hostname; ls /tmp; done; getent ahosts localhost >/dev/null'
+python -c "from ddplab.agent_trace.sessions import load_run; import glob, collections; \
+  s = load_run(glob.glob('/tmp/ddp_raw/*/')[0]); print(len(s.events), sorted({e.comm for e in s.events}), \
+  collections.Counter(e.kind for e in s.events))"
 ```
 
-The session should contain only `bash`, `cat` and `ls` events. If a probe fails to compile or attach, fix `scripts/ebpf/trace.bt` (kernel versions differ in tracepoint fields) and record the change below.
+The session should contain only `bash`, `cat`, `ls` and `getent` events, including one `dns` event (`getent ahosts` goes through glibc `getaddrinfo`, which the libc uprobe sees). If a probe fails to compile or attach, fix `scripts/ebpf/trace.bt` (kernel versions differ in tracepoint fields) and record the change below.
 
 ## Kernel and platform fixes (record every change here)
 
@@ -54,6 +55,7 @@ The session should contain only `bash`, `cat` and `ls` events. If a probe fails 
 | --- | --- | --- |
 | 2026-12-10 | WSL2 ships `/lib/modules/<release>/build` pointing at an incomplete header tree. bpftrace 0.20 then fails on any `args->...` with `kconfig.h file not found` instead of using BTF. | `collect.bpftrace_command` sets an empty `BPFTRACE_KERNEL_SOURCE`/`BPFTRACE_KERNEL_BUILD` (via `sudo env`) when `kconfig.h` is missing but `/sys/kernel/btf/vmlinux` exists. For manual runs: `sudo BPFTRACE_KERNEL_SOURCE= BPFTRACE_KERNEL_BUILD= bpftrace scripts/ebpf/trace.bt`. |
 | 2026-12-10 | On kernel 6.18, `sched_process_fork` exposes `child_comm` as a `__data_loc` string, which bpftrace 0.20 reads as an integer (`%s specifier expects a value of type string`). | `trace.bt` prints `comm` for the fork's a2. The child's comm equals the parent's at fork time, so the output is unchanged on every kernel. |
+| 2026-12-13 | Trace v2's libc uprobes made bpftrace take 3.6 to 8.7 s to attach, longer than `collect`'s fixed 3 s warmup. The workload started before tracing did, lost its first seconds and the root marker, and its session came out empty. | `collect` waits for the `#ddp-lab-trace` line, which bpftrace prints in `BEGIN` after attaching every probe (`--attach-timeout`, default 90 s), then `--warmup` (0.5 s). `meta.json` records `tracer_ready_s`. |
 | 2026-12-13 | bpftrace cuts strings at 64 bytes by default (63 chars + `..`). In the first real runs this cut 25-28% of all file paths, losing the extension that becomes the path class, and cut the root marker of the agent run so its session came out empty. | `collect` starts bpftrace with `BPFTRACE_MAX_STRLEN=200` (the maximum bpftrace 0.20 accepts; `BPFTRACE_STRLEN` is the deprecated name). Root markers are a 12-char hash of the run id, and marker matching tolerates a cut marker. `meta.json` records `truncated_fields` and the collector warns when it is not 0 (it was 0 on the rerun). |
 | 2026-12-10 | WSL2 distros (and containers) run in a nested pid namespace. The collector's `Popen.pid` differs from the global pid bpftrace reports, so sessions came out empty. | The collector's child opens a nonexistent marker path (`/ddp-lab-root-marker/<run_id>`) just before exec. `sessions.resolve_root_pid` takes the pid from that traced open; `meta.json` stores it as `root_marker`. The marker event is dropped from the session. |
 
@@ -98,10 +100,25 @@ agent-trace collect --as-user ddpwork --workdir /home/ddpwork/work/pyutils --tim
 
 Each run lands in `data/raw/<run_id>/` with `trace.tsv`, `meta.json`, `bpftrace.err` and `workload.log`. Only the probe runs as root; the workload runs as `ddpwork`. Sessions are extracted later as the launched process and all its descendants. For `--as-user` runs (`meta.json` `"launcher": "sudo-env"`), `sessions.strip_launcher` also drops `sudo` and `env`: the session starts at the exec that replaces `env`. On a real pytest run this removed 241 of 580 events, all identical across runs.
 
-## Known limits (v1)
+## Network destinations (trace v2)
+
+Each `connect` records its destination (`inet:<ip>:<port>`, `inet6:[<ip>]:<port>`, `unix:<path>`), and uprobes on glibc `getaddrinfo` record every lookup: `dns` (the name, when the lookup starts), `dnsret` (its return value) and `dnsaddr` (up to 8 returned addresses). Verified 2026-12-13 for curl, Python, pip, node (lookups on `libuv-worker` threads, connects on the main thread), git over HTTPS (libcurl) and Claude Code (lookups on `Bun DNS N` threads).
+
+`network.annotate_network` (called by `load_run`) then:
+
+- drops the connects glibc makes inside a lookup: nscd, the nameserver and one probe per returned address for address sorting. Their number depends on the CDN's answer, not on the program.
+- names every other connect whose address a lookup in the session returned (a2 = host).
+- consumes `dnsret` and `dnsaddr`; a failed lookup's `dns` event gets a2 = `fail`.
+
+Tokens keep only coarse classes: `dns:<host class>` and `connect:<port class>:<host class>` (or the address class when no lookup named it), for example `connect:https:pkg`, `connect:dns:private`, `connect:unix:nscd`. Host classes: `llm`, `pkg`, `vcs`, `telemetry`, `local`, `other`, `ip_*` (`network.host_class`). Raw host names stay in the private traces.
+
+`llm` is a shortcut, like the agent's own process names: in the current data only agents talk to LLM vendors, so a model can score perfectly on that one token. Mask or ablate it in P2, and add benign workloads that call an LLM API before trusting it.
+
+## Known limits (trace v2)
 
 - **Lost events.** bpftrace drops events under heavy load and prints "Lost N events" into `bpftrace.err`. The collector warns. If it happens often, narrow the probes or batch the workload.
-- **No network destination.** `connect` records only the file descriptor. Adding the destination address (agents talk to LLM APIs) is the most valuable next probe change.
+- **Host names only through glibc.** A connect is named only when the session's own processes resolved its address with glibc `getaddrinfo`. Statically linked programs (Go, musl), `gethostbyname`, DNS over HTTPS and other mount namespaces leave a bare address class. Behind a proxy every connect goes to the proxy.
+- **UDP without connect** (`sendto` with an address, some QUIC stacks) is not seen.
 - **No argv.** `exec` records the program path only. The pilot agent session had 30 `git` execs; the trace cannot say what they did.
 - **Path length.** Strings are capped at 200 bytes (bpftrace 0.20's maximum). Longer paths are still cut; `truncated_fields` in `meta.json` counts them.
 - **Descendants only.** Events from daemons started outside the workload's process tree are not part of the session.

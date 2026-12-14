@@ -7,6 +7,7 @@ from ddplab.agent_trace.collect import (
     bpftrace_command,
     count_truncated,
     parse_meta_pairs,
+    wait_for_trace_header,
     workload_command,
 )
 
@@ -74,3 +75,20 @@ def test_meta_pairs():
     assert got == {"agent": "claude-code", "agent_version": "2.1.341 (Claude Code)", "note": ""}
     with pytest.raises(ValueError):
         parse_meta_pairs(["no-equals-sign"])
+
+
+class _FakeTracer:
+    def __init__(self, exited: bool) -> None:
+        self.exited = exited
+
+    def poll(self):
+        return 1 if self.exited else None
+
+
+def test_wait_for_trace_header(tmp_path):
+    trace = tmp_path / "trace.tsv"
+    trace.write_bytes(b"Attaching 9 probes...\n#ddp-lab-trace v2\n")
+    assert wait_for_trace_header(trace, _FakeTracer(exited=False), timeout=5) is not None
+    trace.write_bytes(b"Attaching 9 probes...\n")  # still attaching
+    assert wait_for_trace_header(trace, _FakeTracer(exited=False), timeout=0.3) is None
+    assert wait_for_trace_header(trace, _FakeTracer(exited=True), timeout=5) is None

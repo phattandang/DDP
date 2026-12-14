@@ -9,8 +9,9 @@ your cached sudo and reach your files.
         --label agent --category agent --workload agent_fix_failing_tests_repoA \
         -- claude -p "fix the failing tests"
 
-Output: data/raw/<run_id>/{trace.tsv, meta.json, bpftrace.err}. Traces contain file paths and
-command names, so treat data/ as private (it is git-ignored).
+Output: data/raw/<run_id>/{trace.tsv, meta.json, bpftrace.err, workload.log}. Traces contain
+file paths, command names and the hosts a run talked to, so treat data/ as private (it is
+git-ignored).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ BTF_PATH = "/sys/kernel/btf/vmlinux"
 # paths in the first real traces and with them the extension that tokenization relies on.
 # 200 is the largest value bpftrace 0.20 accepts.
 MAX_STRLEN = 200
+TRACE_HEADER = b"#ddp-lab-trace"  # printed by the probe script's BEGIN block
 
 
 def _touch_marker(path: str):
@@ -74,6 +76,27 @@ def bpftrace_command(
     if not os.path.exists(kconfig) and os.path.exists(btf_path):
         cmd += ["BPFTRACE_KERNEL_SOURCE=", "BPFTRACE_KERNEL_BUILD="]
     return cmd + ["bpftrace", script]
+
+
+def wait_for_trace_header(
+    trace_path: Path, tracer: subprocess.Popen, timeout: float
+) -> float | None:
+    """Seconds until the probe script's BEGIN line reached the trace, or None (exit or timeout).
+
+    bpftrace runs BEGIN only after every probe is attached, so the header line is the signal that
+    the workload can start. A fixed sleep is not enough: the libc uprobes of trace v2 took 8.7 s
+    to attach on WSL2, and a workload started after a 3 s sleep lost its first 6 seconds,
+    including the root marker, so its session came out empty.
+    """
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        with open(trace_path, "rb") as f:
+            if TRACE_HEADER in f.read(4096):
+                return time.monotonic() - t0
+        if tracer.poll() is not None:
+            return None
+        time.sleep(0.1)
+    return None
 
 
 def count_truncated(trace_path: str, max_strlen: int = MAX_STRLEN) -> int:
@@ -140,7 +163,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default="data/raw")
     ap.add_argument("--host", default=socket.gethostname())
     ap.add_argument("--script", default=str(DEFAULT_SCRIPT))
-    ap.add_argument("--warmup", type=float, default=3.0, help="seconds to let bpftrace attach")
+    ap.add_argument(
+        "--attach-timeout",
+        type=float,
+        default=90.0,
+        help="give up if bpftrace has not attached all probes after this many seconds",
+    )
+    ap.add_argument(
+        "--warmup", type=float, default=0.5, help="extra seconds after bpftrace reports ready"
+    )
     ap.add_argument("--cooldown", type=float, default=1.0)
     ap.add_argument("--timeout", type=float, default=None, help="kill the workload after N seconds")
     ap.add_argument("--as-user", default=None, help="run the workload as this user (via sudo -u)")
@@ -182,13 +213,18 @@ def main(argv: list[str] | None = None) -> int:
     trace_f = open(out / "trace.tsv", "wb")
     err_f = open(out / "bpftrace.err", "wb")
     tracer = subprocess.Popen(bpftrace_command(args.script), stdout=trace_f, stderr=err_f)
-    time.sleep(args.warmup)
-    if tracer.poll() is not None:
+    ready_s = wait_for_trace_header(out / "trace.tsv", tracer, args.attach_timeout)
+    if ready_s is None:
+        if tracer.poll() is None:
+            tracer.send_signal(signal.SIGINT)
+            tracer.wait(timeout=10)
         err = (out / "bpftrace.err").read_text(errors="replace")[-500:]
         sys.exit(
-            "bpftrace exited early (sudo credentials not cached with `sudo -v`, "
-            f"or the probe script failed to compile):\n{err}"
+            f"bpftrace was not ready after {args.attach_timeout:.0f} s (sudo credentials not "
+            "cached with `sudo -v`, the probe script failed to compile, or it prints no "
+            f"{TRACE_HEADER.decode()} line in BEGIN); {out} is incomplete:\n{err}"
         )
+    time.sleep(args.warmup)
 
     marker = root_marker(run_id)
     # stdin from /dev/null: a workload must never wait for keyboard input (an agent that asks a
@@ -255,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         "timed_out": timed_out,
         "post_check": check,
         "extra": extra,
+        "tracer_ready_s": round(ready_s, 2),
         "max_strlen": MAX_STRLEN,
         "truncated_fields": count_truncated(str(out / "trace.tsv")),
         "kernel": platform.release(),

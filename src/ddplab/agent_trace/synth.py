@@ -50,6 +50,14 @@ class _Builder:
             ext = self.rng.choice(_EXTS)
             self.add(pid, "open", comm, f"{base}/file{self.rng.randint(0, 99)}.{ext}")
 
+    def fetch(self, pid: int, comm: str, host: str, ip: str) -> None:
+        """A trace v2 lookup (with glibc's own nameserver connect inside it), then the connect."""
+        self.add(pid, "dns", comm, host)
+        self.add(pid, "connect", comm, "inet:10.255.255.254:53")
+        self.add(pid, "dnsret", comm, "0")
+        self.add(pid, "dnsaddr", comm, ip)
+        self.add(pid, "connect", comm, f"inet:{ip}:443")
+
 
 def _gen_agent(b: _Builder) -> None:
     for _ in range(b.rng.randint(8, 25)):
@@ -58,7 +66,7 @@ def _gen_agent(b: _Builder) -> None:
         child = b.spawn(b.root, tool, tool)
         b.opens(child, tool, b.rng.randint(2, 30), "/home/user/proj/src")
         if b.rng.random() < 0.3:
-            b.add(b.root, "connect", "node", "7")
+            b.fetch(b.root, "node", "api.example.com", "203.0.113.10")
         b.add(child, "exit", tool)
 
 
@@ -68,6 +76,8 @@ def _gen_ci(b: _Builder) -> None:
         tool = b.rng.choice(_CI_TOOLS)
         child = b.spawn(b.root, tool, tool)
         b.opens(child, tool, b.rng.randint(5, 40), "/usr/lib/x86_64-linux-gnu")
+        if tool == "npm" and b.rng.random() < 0.5:
+            b.fetch(child, tool, "registry.npmjs.org", "198.51.100.7")
         b.add(child, "exit", tool)
 
 

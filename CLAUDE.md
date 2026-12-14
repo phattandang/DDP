@@ -62,6 +62,6 @@ Evaluation honesty is the point of this repo.
 ## Style
 
 - Python 3.10+, type hints, `ruff` clean, small functions, docstrings that explain why.
-- Torch-free modules stay torch-free (metrics, splits, tokenization, parse, sessions, report, synth, prepare) so they are testable anywhere.
+- Torch-free modules stay torch-free (metrics, splits, tokenization, network, parse, sessions, report, synth, prepare) so they are testable anywhere.
 - Add or update a test with every behavior change. Prefer small deterministic tests.
 - Record every experiment in `docs/experiment-log.md`: question, dataset version, config hash, seeds, result with CI, what you would do next.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bpftrace
 /*
- * ddp-lab kernel trace v1.
+ * ddp-lab kernel trace v2.
  *
  * Prints one tab separated line per event:
  *   ts_ns  kind  pid  tid  comm  a1  a2
@@ -9,16 +9,26 @@
  *   fork    a1 = child task id, a2 = child comm
  *   exit    (per thread; the parser keeps only the main thread)
  *   open    a1 = file path passed to openat
- *   connect a1 = file descriptor (destination address is a TODO, see docs/ebpf.md)
+ *   connect a1 = destination: inet:<ip>:<port>, inet6:[<ip>]:<port>, unix:<path> (unix: alone
+ *           for abstract sockets), unspec (dissolves a UDP association), fam:<n> otherwise
+ *   dns     a1 = name passed to glibc getaddrinfo (start of a lookup on this thread)
+ *   dnsret  a1 = getaddrinfo's return value (end of the lookup; 0 is success)
+ *   dnsaddr a1 = one address the lookup returned (up to 8, printed right after dnsret)
+ * v1 printed connect's file descriptor in a1 and had no dns events.
+ *
+ * The dns events let sessions.annotate_network name each connect's host and drop the connects
+ * glibc makes inside getaddrinfo (nscd, the nameserver, address-sorting probes). The uprobes
+ * attach to the libc the dynamic linker finds; statically linked programs (Go, musl) and other
+ * mount namespaces are not covered, and their connects keep a bare address.
  *
  * Run through `agent-trace collect`, which handles sudo, timing and metadata. Needs root.
- * Verified 2026-12-10 with bpftrace 0.20.2 on WSL2 kernel 6.18 (Ubuntu 24.04). Other kernels
+ * Verified 2026-12-13 with bpftrace 0.20.2 on WSL2 kernel 6.18 (Ubuntu 24.04). Other kernels
  * may differ in tracepoint fields: run the sanity check in docs/ebpf.md on each new machine.
  */
 
 BEGIN
 {
-  printf("#ddp-lab-trace v1\n");
+  printf("#ddp-lab-trace v2\n");
 }
 
 tracepoint:sched:sched_process_exec
@@ -49,5 +59,65 @@ tracepoint:syscalls:sys_enter_openat
 
 tracepoint:syscalls:sys_enter_connect
 {
-  printf("%llu\tconnect\t%d\t%d\t%s\t%d\t\n", nsecs, pid, tid, comm, args->fd);
+  /* Families: 1 AF_UNIX, 2 AF_INET, 10 AF_INET6 (macros are not in BTF). Ports are big-endian. */
+  $fam = ((struct sockaddr *)args->uservaddr)->sa_family;
+  if ($fam == 2) {
+    $s4 = (struct sockaddr_in *)args->uservaddr;
+    $p4 = $s4->sin_port;
+    printf("%llu\tconnect\t%d\t%d\t%s\tinet:%s:%d\t\n", nsecs, pid, tid, comm,
+           ntop(2, $s4->sin_addr.s_addr), (($p4 & 0xff) << 8) | ($p4 >> 8));
+  } else if ($fam == 10) {
+    $s6 = (struct sockaddr_in6 *)args->uservaddr;
+    $p6 = $s6->sin6_port;
+    printf("%llu\tconnect\t%d\t%d\t%s\tinet6:[%s]:%d\t\n", nsecs, pid, tid, comm,
+           ntop(10, $s6->sin6_addr.in6_u.u6_addr8), (($p6 & 0xff) << 8) | ($p6 >> 8));
+  } else if ($fam == 1) {
+    printf("%llu\tconnect\t%d\t%d\t%s\tunix:%s\t\n", nsecs, pid, tid, comm,
+           ((struct sockaddr_un *)args->uservaddr)->sun_path);
+  } else if ($fam == 0) {
+    printf("%llu\tconnect\t%d\t%d\t%s\tunspec\t\n", nsecs, pid, tid, comm);
+  } else {
+    printf("%llu\tconnect\t%d\t%d\t%s\tfam:%d\t\n", nsecs, pid, tid, comm, $fam);
+  }
+}
+
+uprobe:libc:getaddrinfo
+{
+  @gai_res[tid] = arg3;
+  printf("%llu\tdns\t%d\t%d\t%s\t%s\t\n", nsecs, pid, tid, comm, str(arg0));
+}
+
+uretprobe:libc:getaddrinfo
+/@gai_res[tid]/
+{
+  /*
+   * Walk the returned struct addrinfo list (glibc x86_64 layout: ai_family at 4, ai_addr at
+   * 24, ai_next at 40). The host name is not printed here: a 200-byte string per address
+   * overflows the 512-byte BPF stack. The parser pairs these lines with the thread's dns line.
+   */
+  printf("%llu\tdnsret\t%d\t%d\t%s\t%d\t\n", nsecs, pid, tid, comm, (int32)retval);
+  if (retval == 0) {
+    $ai = *(uint64 *)uptr(@gai_res[tid]);
+    $i = 0;
+    while ($i < 8) {
+      if ($ai == 0) { break; }
+      $fam = *(int32 *)uptr($ai + 4);
+      $addr = *(uint64 *)uptr($ai + 24);
+      if ($fam == 2) {
+        printf("%llu\tdnsaddr\t%d\t%d\t%s\t%s\t\n", nsecs, pid, tid, comm,
+               ntop(2, ((struct sockaddr_in *)uptr($addr))->sin_addr.s_addr));
+      } else if ($fam == 10) {
+        printf("%llu\tdnsaddr\t%d\t%d\t%s\t%s\t\n", nsecs, pid, tid, comm,
+               ntop(10, ((struct sockaddr_in6 *)uptr($addr))->sin6_addr.in6_u.u6_addr8));
+      }
+      $ai = *(uint64 *)uptr($ai + 40);
+      $i++;
+    }
+  }
+  delete(@gai_res[tid]);
+}
+
+END
+{
+  clear(@gai_res);
 }

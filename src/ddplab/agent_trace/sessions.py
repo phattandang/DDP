@@ -12,6 +12,7 @@ import json
 import os
 import warnings
 
+from ddplab.agent_trace.network import annotate_network
 from ddplab.agent_trace.parse import parse_trace
 from ddplab.agent_trace.schema import Event, Session
 
@@ -119,6 +120,7 @@ def load_run(run_dir: str) -> Session:
         kept = [e for e in kept if not (e.kind == "open" and _marker_matches(e.a1, marker))]
     if meta.get("launcher") == LAUNCHER_SUDO_ENV:
         kept = strip_launcher(kept, meta.get("run_id", "?"))
+    kept = annotate_network(kept)
     return Session(
         session_id=meta.get("run_id", os.path.basename(run_dir.rstrip("/"))),
         label=meta["label"],

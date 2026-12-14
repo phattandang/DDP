@@ -14,6 +14,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
+from ddplab.agent_trace.network import connect_detail, host_class
 from ddplab.agent_trace.schema import Event
 
 N_DT_BUCKETS = 24
@@ -85,6 +86,10 @@ def event_detail(e: Event) -> str:
         return path_class(e.a1)
     if e.kind == "fork":
         return norm_component(e.a2) if e.a2 else ""
+    if e.kind == "connect":
+        return connect_detail(e.a1, e.a2)
+    if e.kind == "dns":
+        return host_class(e.a1)
     return ""
 
 

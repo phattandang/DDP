@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-KINDS = ("exec", "fork", "exit", "open", "connect")
+KINDS = ("exec", "fork", "exit", "open", "connect", "dns", "dnsret", "dnsaddr")
 LABELS = {"benign": 0, "agent": 1}
 
 
