@@ -49,6 +49,16 @@ def test_average_precision_perfect_and_reversed():
     assert M.average_precision(y, [0.1, 0.2, 0.8, 0.9]) < 0.6
 
 
+def test_average_precision_does_not_depend_on_order_within_ties():
+    # a 0/1 rule: both positives and one negative score 1, one negative scores 0
+    s = [1, 1, 1, 0]
+    first = M.average_precision([1, 1, 0, 0], s)
+    last = M.average_precision([0, 1, 1, 0], s)
+    assert math.isclose(first, 2 / 3) and math.isclose(last, 2 / 3)
+    # without ties it is the usual mean precision at each positive
+    assert math.isclose(M.average_precision([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1]), (1 + 2 / 3) / 2)
+
+
 def test_wilson_interval():
     lo, hi = M.wilson_interval(8, 200)
     assert math.isclose(lo, 0.0204, abs_tol=0.002)

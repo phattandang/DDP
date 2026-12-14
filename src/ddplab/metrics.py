@@ -84,16 +84,23 @@ def recall_at_fpr(y_true, scores, max_fpr: float) -> tuple[float, float]:
 
 
 def average_precision(y_true, scores) -> float:
-    """Area under the precision-recall curve (step-wise average precision)."""
+    """Area under the precision-recall curve (step-wise average precision).
+
+    Tied scores are one threshold: the curve steps once per distinct score, with the precision
+    of all rows at or above it. Ranking rows within a tie (by input order, say) would credit a
+    0/1 rule with a perfect score whenever its positives happen to come first.
+    """
     y = np.asarray(y_true).astype(bool)
     s = np.asarray(scores, dtype=float)
     if y.sum() == 0:
         return NAN
     order = np.argsort(-s, kind="mergesort")
-    y = y[order]
-    tp = np.cumsum(y)
-    precision = tp / np.arange(1, len(y) + 1)
-    return float(precision[y].sum() / y.sum())
+    s, y = s[order], y[order]
+    last = np.r_[np.flatnonzero(np.diff(s)), len(s) - 1]  # last row of each tie
+    tp = np.cumsum(y)[last]
+    precision = tp / (last + 1)
+    recall_step = np.diff(np.r_[0, tp]) / y.sum()
+    return float(np.sum(recall_step * precision))
 
 
 def bootstrap_ci(

@@ -116,6 +116,17 @@ def test_annotate_marks_failed_lookups_and_ignores_orphans():
     assert [(e.kind, e.a2) for e in out] == [("dns", "fail"), ("connect", "")]
 
 
+def test_annotate_drops_musl_sorting_probes():
+    # a static musl program: no dns event, a sorting probe per returned address, then the connect
+    events = [
+        ev(1, "connect", "inet6:[2606:4700::6810:1]:65535"),
+        ev(2, "connect", "inet:104.18.0.1:65535"),
+        ev(3, "connect", "inet:104.18.0.1:443"),
+    ]
+    out = annotate_network(events)
+    assert [event_token(e) for e in out] == ["connect:https:public"]
+
+
 def test_lost_dnsret_does_not_hide_connects_forever():
     events = [
         ev(1, "dns", "pypi.org"),

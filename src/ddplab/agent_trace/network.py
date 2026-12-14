@@ -10,6 +10,11 @@ addresses it returned. annotate_network turns that into what a model should see:
 - every other connect to an address that a lookup in the session returned gets that host name
   in a2, so tokens can say "https to a package registry" instead of a raw IP.
 - dnsret and dnsaddr are consumed; a failed lookup's dns event gets a2 = "fail".
+- connects to port 65535 are dropped too. Statically linked musl programs (Codex CLI, for one)
+  resolve without glibc, so there is no dns event to bracket the lookup, and musl's getaddrinfo
+  sorts its answer by connecting a UDP socket to every returned address on that port. These are
+  the same CDN-dependent probes as glibc's; no v1 trace connects to 65535 for any other reason.
+  Such programs' real connects keep only an IP class, so their LLM traffic is not "llm".
 
 Raw host names and addresses are private (they show what a machine talks to); tokens keep only
 the coarse classes below. The "llm" class names LLM vendors, which only agents contact in the
@@ -26,6 +31,8 @@ from ddplab.agent_trace.schema import Event
 # A lookup whose dnsret was lost (event loss, process killed mid-lookup) must not hide the
 # thread's connects forever. glibc's default resolver gives up well within this.
 LOOKUP_MAX_NS = 60 * 10**9
+# Port of musl getaddrinfo's address-sorting probes (see the module docstring).
+MUSL_SORT_PORT = 65535
 
 _HOST_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("llm", (
@@ -171,7 +178,9 @@ def annotate_network(events: list[Event]) -> list[Event]:
             start = open_lookup.get(e.tid)
             if start is not None and e.ts - start[1] <= LOOKUP_MAX_NS:
                 continue
-            family, addr, _ = parse_dest(e.a1)
+            family, addr, port = parse_dest(e.a1)
+            if family in ("inet", "inet6") and port == MUSL_SORT_PORT:
+                continue
             host = ip_host.get(addr) if family in ("inet", "inet6") else None
             out.append(replace(e, a2=host) if host else e)
         else:

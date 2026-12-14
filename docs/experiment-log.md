@@ -18,6 +18,39 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-14 v1 baseline: three masks, group 5-fold CV, rules and a shuffled control
+- Question: with the agent's identity masked (and its launch style), does the baseline still separate agent from benign sessions, and does it do better than one-feature rules? Is the CV pipeline free of leaks (shuffled labels at chance)?
+- Data: `data/raw/v1`, 186 runs (62 workloads x 3, 30 agent). Group 5-fold by workload (`group_kfold`, strata label and category, seed 0): each fold tests 2 agent workloads, val is the next fold, train the other 3. Code at `f105774`. 1,703 windows at 512/256 (1,681 under the launch mask). Dataset versions per fold: `versions` in `runs/cv/v1_*_pooled.json`.
+- Config: `configs/agent_trace/baseline.yaml` + `train.epochs=5` (10 did not fit the CPU budget; one epoch already reached val recall 1.0 in a timing run), `eval.n_boot=0` per fold, then `agent-trace pool` (group bootstrap by workload, 1,000 resamples). Threshold 0.5, fixed in advance. Per-fold config hashes in `runs/cv/*/run_info.json` differ only by paths. Rules: `agent-trace rules --raw data/raw/v1` (same folds, fitted on each train split).
+- Seeds / hardware: seed 0, world size 1, torch 2.15.0+cpu, 1 thread per job, 3 jobs in parallel; 20 trainings in 1 h 49 min (`scripts/agent_trace/cv.sh`).
+- Result (out-of-fold, 186 sessions):
+
+  | | recall | FPR (95% CI) | false-positive workloads (3 of 3 runs each) | precision at 1% |
+  |---|---|---|---|---|
+  | no mask | 30/30 | 0.058 [0.000, 0.128] | batch_git_history, batch_json_node, ci_doctest_subprocess_pyutils | 0.15 |
+  | identity | 30/30 | 0.096 [0.020, 0.184] | batch_archive, batch_git_history, ci_doctest_subprocess_pyutils, cron_backup_rsync, shellsim_debug_pyutils | 0.10 |
+  | launch | 30/30 | 0.058 [0.000, 0.125] | batch_git_history, ci_precommit_pyutils, install_npm_global_prefix | 0.15 |
+  | shuffled labels (no mask) | 3/30 | 0.231 | PR-AUC 0.143 at prevalence 0.161: chance | |
+  | rule: reaches an LLM vendor | 30/30 | 0.077 [0.018, 0.157] | the 4 LLM-calling breakers | 0.12 |
+  | rule: process count | 26/30 | 0.135 [0.042, 0.240] | | 0.06 |
+  | rule: event count | 28/30 | 0.231 [0.132, 0.347] | | 0.04 |
+  | rule: duration | 26/30 | 0.442 [0.301, 0.572] | | 0.02 |
+
+  - Recall: the group bootstrap gives [1.00, 1.00] when nothing is missed; Wilson 95% for 30/30 is [0.89, 1.00].
+  - Per category, launch mask (FPR, Wilson 95%): batch 0.09 [0.03, 0.24], ci 0.08 [0.03, 0.22], cron 0.00 [0.00, 0.10], install 0.11 [0.04, 0.28], shellsim 0.00 [0.00, 0.14].
+  - Shortcut breakers (13 workloads): launch model FPR 0/39 against 9/117 on the original benign workloads; the LLM rule 12/39 against 0/117. The model passes all four benign workloads that call LLM APIs.
+- Comparison (McNemar on session decisions): no mask vs identity p = 0.15 (9 vs 3 discordant); identity vs launch p = 0.24 (6 vs 12); no mask vs launch p = 1.0 (6 vs 6). Launch model vs the LLM rule p = 0.66 (12 vs 9); vs the process-count rule p = 0.004 (22 vs 6); vs the event-count rule p < 0.001 (35 vs 6).
+- What surprised me / what I distrust:
+  - Masking changes nothing measurable: 30/30 with or without the agent's names and launch style. Either the model never needed them, or something as strong remains: the skewed coarse tokens (`dns:telemetry`, `open:other`, `open:home`, `home_dot:.local`, `.cache`) or behaviour (duration, the pytest/git mix of a coding task). v1 cannot tell which, and it has one agent.
+  - On v1 the masked model is statistically indistinguishable from the one-line "reaches an LLM vendor" rule. It makes different mistakes (git history, pre-commit, npm global installs against the LLM-calling scripts).
+  - Every false positive is a whole workload, so FPR moves in steps of 3/156 and the effective sample is about 52 benign workloads.
+  - Precision at 1% prevalence is 0.15: at realistic rates most alerts would be false.
+  - Pooled threshold-free numbers mix five models' score scales (PR-AUC 0.81 / 0.85 / 0.94 and recall at FPR 1% 0.07 / 0.20 / 0.50 for no mask / identity / launch). Only the 0.5-threshold decisions compare cleanly.
+  - Metric bug, fixed: `average_precision` ordered tied scores by input order, so the 0/1 LLM rule scored PR-AUC 1.000; tie-aware it is 0.714 (its precision). The rules' 0.33 / 0.55 / 0.67 for duration / events / processes become 0.26 / 0.42 / 0.50. Model reports have no ties and do not change.
+  - The breakers were collected a day after the rest of v1. Their lower scores (mean 0.067 against 0.114 for the other benign) may be partly a day effect; the fresh round in `data/raw/v1_codex` checks this.
+  - 5 epochs and one seed.
+- Next step: the held-out agent. Fixed before any Codex run is scored: the launch-mask model trained the same way, threshold 0.5, tested once on `data/raw/v1_codex`; Codex recall (30 runs), FPR on the 156 fresh benign runs per category, the same workloads' FPR against v1 (day effect), paired tests against the rules. Codex is a static musl binary: the tracer sees no lookups, so its LLM traffic is not classed `llm` (expect the LLM rule to catch none), and its resolver's sorting probes (port 65535) are now dropped in `network.py` like glibc's; no v1 trace connects to that port, so the results above stand.
+
 ### 2026-12-14 v1 shortcut breakers (no model trained)
 - Question: can benign workloads take away the tokens that only agent sessions had in v1 (entry below), leaving only the agent's identity to mask?
 - Data: 13 new benign workloads (the "shortcut breakers" section of `scripts/workloads/matrix.yaml`), 3 runs each, added to `data/raw/v1` with `agent-trace run-matrix --out data/raw/v1` (no agent runs). Collected 2026-12-14, 18 min. v1 is now 186 runs = 62 workloads x 3: agent 30, batch 33, ci 36, cron 36, install 27, shellsim 24.
