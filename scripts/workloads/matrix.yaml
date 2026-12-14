@@ -622,3 +622,197 @@ workloads:
       - git ls-remote https://github.com/git/git HEAD
       - wget -q -O page.html https://pypi.org/ && ls -la page.html
       - rm page.html
+
+  # ------------------------------------------------------------------ shortcut breakers
+  # Added after v1 (docs/experiment-log.md, 2026-12-13): benign programs that do what, in v1,
+  # only agent sessions did. Calls to LLM vendors and telemetry intakes (unauthenticated, so they
+  # get 401/403 and spend nothing), login shells (which read .bash_profile/.profile and run
+  # locale-check), timeout, xargs, env, npm test, doctests (which read ~/.pdbrc), pytest running
+  # subprocesses, ~/.local, listing $HOME, and the agent's binary asked for its version only.
+
+  - name: batch_llm_summarize_py
+    category: batch
+    script: |
+      mkdir -p docs out
+      for i in 1 2 3 4 5 6; do seq 1 $((i * 40)) | sed 's/^/line /' > docs/doc$i.txt; done
+      python3 - <<'EOF'
+      import json, pathlib, urllib.error, urllib.request
+      results = {}
+      for p in sorted(pathlib.Path("docs").glob("*.txt")):
+          body = json.dumps({"model": "claude-haiku-5-5", "max_tokens": 200, "messages": [
+              {"role": "user", "content": "Summarize:\n" + p.read_text()[:2000]}]}).encode()
+          req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body,
+              headers={"content-type": "application/json", "anthropic-version": "2023-06-01"})
+          try:
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  results[p.name] = r.status
+          except urllib.error.HTTPError as e:
+              results[p.name] = e.code
+          except OSError as e:
+              results[p.name] = str(e)
+      pathlib.Path("out/summary.json").write_text(json.dumps(results, indent=2))
+      print(results)
+      EOF
+
+  - name: batch_xargs_checksums
+    category: batch
+    script: |
+      mkdir -p data
+      for i in $(seq 1 60); do head -c $((RANDOM * 4)) /dev/urandom > data/blob$i.bin; done
+      find data -type f -print0 | xargs -0 -P 4 -n 8 sha256sum | sort -k2 > SHA256SUMS
+      find data -name '*.bin' -size +40k -print0 | xargs -0 -r -P 2 -n 4 timeout 30 gzip -k
+      env LC_ALL=C sort -k2 SHA256SUMS | head -3
+      ls data | wc -l
+
+  - name: ci_llm_eval_node_jsutils
+    category: ci
+    repo: jsutils
+    script: |
+      node --test
+      node --input-type=module -e '
+      const cases = ["range(1, 5)", "formatMoney(1234.5)", "chunk([1, 2, 3], 2)"];
+      let ran = 0;
+      for (const c of cases) {
+        try {
+          const r = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST", headers: {"content-type": "application/json"},
+            body: JSON.stringify({model: "gpt-x", messages: [{role: "user", content: "Explain " + c}]}),
+            signal: AbortSignal.timeout(15000)});
+          console.log(c, r.status);
+          if (r.ok) ran++;
+        } catch (e) { console.log(c, "error", e.name); }
+      }
+      console.log(ran ? "llm eval ran" : "llm eval skipped: no API key");
+      '
+
+  - name: ci_login_shell_pyutils
+    category: ci
+    repo: pyutils
+    script: |
+      bash -lc 'cd ~/work/pyutils && timeout 300 .venv/bin/pytest -q; echo "pytest exit $?"'
+      bash -lc 'cd ~/work/pyutils && timeout 120 .venv/bin/ruff check .; echo "ruff exit $?"'
+      bash --login -c 'cd ~/work/pyutils && git status --short && git log --oneline -3'
+
+  - name: ci_npm_test_jsutils
+    category: ci
+    repo: jsutils
+    script: |
+      timeout 300 npm test
+      npm run lint
+      timeout 120 npm test -- --test-reporter=dot
+
+  - name: ci_doctest_subprocess_pyutils
+    category: ci
+    repo: pyutils
+    script: |
+      cat > test_smoke.txt <<'EOF'
+      >>> sorted({3, 1, 2})
+      [1, 2, 3]
+      >>> "-".join(["a", "b"])
+      'a-b'
+      EOF
+      cat > tests/test_subprocess_smoke.py <<'EOF'
+      import subprocess
+      import sys
+
+
+      def test_package_imports_in_a_fresh_interpreter():
+          r = subprocess.run([sys.executable, "-c", "import textkit; print('ok')"],
+                             capture_output=True, text=True, env={"PYTHONPATH": "src"})
+          assert r.stdout.strip() == "ok"
+      EOF
+      .venv/bin/python -m doctest -v test_smoke.txt | tail -3
+      .venv/bin/pytest -q tests/test_subprocess_smoke.py test_smoke.txt
+      .venv/bin/pytest -q; echo "full suite exit $?"
+
+  - name: cron_llm_status_curl
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2 3 4; do
+        for url in https://api.anthropic.com/v1/models https://api.openai.com/v1/models \
+                   https://status.anthropic.com/api/v2/status.json; do
+          code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$url" || echo 000)
+          echo "$(date -u +%FT%TZ) $url $code" >> llm-status.log
+        done
+        sleep $((RANDOM % 10 + 5))
+      done
+      tail -n 6 llm-status.log
+
+  - name: cron_telemetry_ship
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2 3; do
+        payload=$(printf '[{"ddsource":"cron","service":"backup","message":"run %s ok"}]' "$i")
+        code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' -X POST \
+          -H 'Content-Type: application/json' -d "$payload" \
+          https://http-intake.logs.datadoghq.com/api/v2/logs || echo 000)
+        echo "$(date -u +%FT%TZ) datadog $code" >> ship.log
+        code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' https://sentry.io/api/0/ || echo 000)
+        echo "$(date -u +%FT%TZ) sentry $code" >> ship.log
+        sleep $((RANDOM % 8 + 5))
+      done
+      cat ship.log
+
+  - name: cron_login_wrapper
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2 3; do
+        bash -lc 'cd ~/work/scratch && env LC_ALL=C timeout 20 du -sk ~/work | sort -n > du.txt \
+          && ls -la ~ > home.txt && wc -l du.txt home.txt' >> wrapper.log 2>&1
+        sleep $((RANDOM % 8 + 6))
+      done
+      cat wrapper.log
+
+  - name: cron_tool_inventory
+    category: cron
+    timeout: 300
+    script: |
+      for i in 1 2; do
+        {
+          date -u +%FT%TZ
+          for t in python3 node npm git gcc make curl claude; do
+            printf '%s ' "$t"
+            if command -v "$t" > /dev/null; then timeout 20 "$t" --version 2>&1 | head -1
+            else echo missing; fi
+          done
+          ls ~ ~/.local 2> /dev/null | wc -l
+        } >> inventory.log
+        sleep $((RANDOM % 10 + 10))
+      done
+      cat inventory.log
+
+  - name: install_local_tool_venv
+    category: install
+    script: |
+      python3 -m venv ~/.local/share/venvs/tools
+      ~/.local/share/venvs/tools/bin/pip install --no-cache-dir --disable-pip-version-check six
+      mkdir -p ~/.local/bin
+      ln -sf ~/.local/share/venvs/tools/bin/python ~/.local/bin/tools-python
+      bash -lc 'command -v tools-python && tools-python -c "import six; print(six.__version__)"'
+
+  - name: shellsim_api_debug
+    category: shellsim
+    timeout: 300
+    shell:
+      - test -n "${ANTHROPIC_API_KEY:-}" && echo key set || echo no key
+      - curl -s -o /dev/null -w '%{http_code}\n' https://api.anthropic.com/v1/models
+      - curl -s https://api.openai.com/v1/models | head -c 300; echo
+      - timeout 10 curl -sI https://api.anthropic.com | head -3
+      - python3 -c "import urllib.request as u; print(u.urlopen('https://status.anthropic.com/api/v2/status.json', timeout=15).status)"
+      - history | tail -3
+
+  - name: shellsim_login_pipeline_jsutils
+    category: shellsim
+    repo: jsutils
+    timeout: 300
+    shell:
+      - ls
+      - bash -lc 'timeout 60 npm test 2>&1 | tail -5'
+      - find src test -name '*.js' | xargs wc -l
+      - grep -rn "export function" src | head
+      - env NODE_ENV=production node --test 2>&1 | tail -3
+      - timeout 5 node -e "console.log(process.version)"
+      - git log --oneline | head -3

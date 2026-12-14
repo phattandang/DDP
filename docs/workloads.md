@@ -69,6 +69,7 @@ agent-trace run-matrix --out data/raw/v1 --only '^cron_' --runs 1
 - **Resumable and change-safe.** A run counts toward its workload only if `meta.json` carries the same definition hash (`extra.workload_sha`). Editing a workload starts its count from zero. Collect into a new `--out` after editing, so old and new definitions never share a dataset.
 - **Order.** Round by round, every workload once per round, shuffled within the round. A drift over time (network, caches, updates) then spreads over all categories instead of confounding one.
 - **Agent-like hard negatives on purpose:** `ci_precommit_pyutils` (scripted edit, test, commit), `batch_codemod_pyutils` (regex refactor then tests), `cron_test_watch_pyutils` (tests on a timer) and `shellsim_debug_pyutils` (a person editing a file and rerunning its tests).
+- **Shortcut breakers** (the last section of the matrix): benign programs that do what, in v1, only agent sessions did, so these tokens stop giving the label away. They call LLM vendors and telemetry intakes (unauthenticated: 401/403, nothing spent), run commands in login shells (which open `.bash_profile` and `.profile` and run `locale-check`), use `timeout`, `xargs`, `env` and `npm test`, run doctests (which open `~/.pdbrc`) and tests that start subprocesses, write to `~/.local`, list `$HOME`, and ask the agent's binary for its version. What is left only in agent sessions is the agent's own identity (`claude`, Bun threads, `~/.claude*`): mask it in tokenization rather than imitate it.
 
 ## Real shell sessions
 

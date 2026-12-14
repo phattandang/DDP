@@ -18,6 +18,20 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-14 v1 shortcut breakers (no model trained)
+- Question: can benign workloads take away the tokens that only agent sessions had in v1 (entry below), leaving only the agent's identity to mask?
+- Data: 13 new benign workloads (the "shortcut breakers" section of `scripts/workloads/matrix.yaml`), 3 runs each, added to `data/raw/v1` with `agent-trace run-matrix --out data/raw/v1` (no agent runs). Collected 2026-12-14, 18 min. v1 is now 186 runs = 62 workloads x 3: agent 30, batch 33, ci 36, cron 36, install 27, shellsim 24.
+- Result:
+  - 39 of 39 new sessions complete, 0 load warnings. A one-run smoke round into a throwaway dir checked every workload first.
+  - Event tokens seen only in agent sessions: 29 to 9. Left: `exec:claude.exe`, `exec:exe` and `fork:exe` (Claude Code re-executing itself through `/proc/self/exe`), `fork:claude`, `fork:claude.exe`, `fork:bun pool #`, `open:home_dot:.claude`, `.claude.json`, `.claude.json.tmp.#`. All agent identity, to be masked.
+  - Benign sessions that reach an LLM vendor: 12 of 156 (batch, ci, cron, shellsim); a telemetry intake: 3. `claude --version` (in `cron_tool_inventory`) makes no network connection.
+  - Vocabulary on all of v1: 182 event tokens (1 seen in a single session), 95 comm tokens (0).
+- What surprised me / what I distrust:
+  - The new runs were collected a day after the rest of v1, so for these 13 workloads collection time and label line up (all benign, all later). Check their slice separately; if they behave oddly, collect a fresh round of everything together.
+  - The comm stream has its own identity names (`claude`, `Bun Pool #`, `Bun DNS #`, `HTTP Client`); masking must cover comm tokens too, not only event tokens.
+  - Duration, process count and network presence still differ by category; the model can learn them without any single token.
+- Next step: identity masking in tokenization (event and comm streams), then the three-way baseline (raw, identity masked, identity and launch style masked) with per-category slices.
+
 ### 2026-12-13 v1 collection (no model trained)
 - Question: collect the first labelled dataset, with every agent run doing real work and every session complete; before any model, what separates agent from benign sessions?
 - Data: `data/raw/v1`, 147 runs = 49 workloads x 3 (agent 30, batch 27, ci 24, cron 24, install 24, shellsim 18), trace v2, matrix as of commit `c3861f8`, `agent-trace run-matrix --out data/raw/v1 --include-agents`. Agent: Claude Code 2.1.341 (`claude -p ... --dangerously-skip-permissions`, model Opus 5.5) as `ddpwork`, on the owner's plan. Collected 2026-12-13 between 19:00 and 21:54 PST: 14 runs, a stop at the plan limit, then 133 runs in 61 min.
