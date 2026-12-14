@@ -1,5 +1,7 @@
 """Collector helpers: command construction and trace checks (no tracing, runs on any OS)."""
 
+import json
+
 import pytest
 
 from ddplab.agent_trace.collect import (
@@ -7,6 +9,7 @@ from ddplab.agent_trace.collect import (
     bpftrace_command,
     count_truncated,
     parse_meta_pairs,
+    session_completeness,
     wait_for_trace_header,
     workload_command,
 )
@@ -92,3 +95,28 @@ def test_wait_for_trace_header(tmp_path):
     trace.write_bytes(b"Attaching 9 probes...\n")  # still attaching
     assert wait_for_trace_header(trace, _FakeTracer(exited=False), timeout=0.3) is None
     assert wait_for_trace_header(trace, _FakeTracer(exited=True), timeout=5) is None
+    # a read error (ENODATA on WSL's /mnt while bpftrace writes) means not ready yet, not a crash
+    assert wait_for_trace_header(tmp_path, _FakeTracer(exited=False), timeout=0.3) is None
+
+
+def _run(tmp_path, trace: str):
+    (tmp_path / "trace.tsv").write_text(trace)
+    meta = {
+        "run_id": "r1", "label": "benign", "category": "ci", "workload": "w", "host": "h",
+        "root_pid": 1000, "t_start_ns": 105, "t_end_ns": 200,
+    }  # fmt: skip
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    return session_completeness(str(tmp_path))
+
+
+def test_session_completeness_flags_processes_that_never_exit(tmp_path):
+    head = (
+        "110\texec\t1000\t1000\tbash\t/usr/bin/bash\t\n"
+        "120\tfork\t1000\t1000\tbash\t1001\tgit\n"
+        "125\texec\t1001\t1001\tgit\t/usr/bin/git\t\n"
+    )
+    whole = head + "140\texit\t1001\t1001\tgit\t\t\n150\texit\t1000\t1000\tbash\t\t\n"
+    c = _run(tmp_path, whole)
+    assert c["processes"] == 2 and c["processes_never_exit"] == 0 and c["session_events"] == 5
+    c = _run(tmp_path, head)  # the trace stopped before either process exited
+    assert c["processes_never_exit"] == 2

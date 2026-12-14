@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 KINDS = ("exec", "fork", "exit", "open", "connect", "dns", "dnsret", "dnsaddr")
 LABELS = {"benign": 0, "agent": 1}
+# shell: real human sessions; shellsim: a simulated person (agent_trace.matrix.SHELL_SIM)
+CATEGORIES = ("agent", "ci", "batch", "cron", "install", "build", "shell", "shellsim", "other")
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,7 @@ class Session:
 
     session_id: str
     label: str  # "agent" or "benign"
-    category: str  # agent | ci | cron | build | shell | install | batch | other
+    category: str  # one of CATEGORIES
     workload: str  # stable task name, used for group splits
     host: str
     events: list[Event]

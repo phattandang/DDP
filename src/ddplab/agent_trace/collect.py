@@ -20,15 +20,19 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ddplab.agent_trace.sessions import LAUNCHER_SUDO_ENV, root_marker
+from ddplab.agent_trace.schema import CATEGORIES
+from ddplab.agent_trace.sessions import LAUNCHER_SUDO_ENV, load_run, root_marker
 
 DEFAULT_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "ebpf" / "trace.bt"
 BTF_PATH = "/sys/kernel/btf/vmlinux"
@@ -90,9 +94,12 @@ def wait_for_trace_header(
     """
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
-        with open(trace_path, "rb") as f:
-            if TRACE_HEADER in f.read(4096):
-                return time.monotonic() - t0
+        try:
+            with open(trace_path, "rb") as f:
+                if TRACE_HEADER in f.read(4096):
+                    return time.monotonic() - t0
+        except OSError:
+            pass  # WSL's /mnt drives can fail a read while bpftrace writes (ENODATA): retry
         if tracer.poll() is not None:
             return None
         time.sleep(0.1)
@@ -155,10 +162,49 @@ def _stop_workload(work: subprocess.Popen, as_user: str | None) -> None:
         subprocess.run(["sudo", "-n", "-u", as_user, "pkill", "-KILL", "-u", as_user], check=False)
 
 
+def _save_trace(tmp: Path, out: Path, *files) -> None:
+    for f in files:
+        f.close()
+    for name in ("trace.tsv", "bpftrace.err"):
+        if (tmp / name).exists():
+            shutil.move(str(tmp / name), str(out / name))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def session_completeness(run_dir: str) -> dict:
+    """Did the trace keep the whole session? Every process of a finished workload must exit.
+
+    A process that never exits in the session means the trace lost events (or the workload left a
+    background process behind, which the collector also warns about).
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        events = load_run(run_dir).events
+    procs = {e.pid for e in events}
+    exited = {e.pid for e in events if e.kind == "exit"}
+    return {
+        "session_events": len(events),
+        "processes": len(procs),
+        "processes_never_exit": len(procs - exited),
+        "warnings": [str(w.message) for w in caught],
+    }
+
+
+def _stop_tracer(tracer: subprocess.Popen) -> None:
+    if tracer.poll() is not None:
+        return
+    tracer.send_signal(signal.SIGINT)  # sudo relays it; bpftrace flushes on SIGINT
+    try:
+        tracer.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["sudo", "-n", "pkill", "-INT", "-f", "trace.bt"], check=False)
+        tracer.wait(timeout=10)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="agent-trace collect", description=__doc__)
     ap.add_argument("--label", required=True, choices=["agent", "benign"])
-    ap.add_argument("--category", required=True, help="agent | ci | cron | build | shell | install | batch | other")
+    ap.add_argument("--category", required=True, choices=CATEGORIES)
     ap.add_argument("--workload", required=True, help="stable task name; used for group splits")
     ap.add_argument("--out", default="data/raw")
     ap.add_argument("--host", default=socket.gethostname())
@@ -175,7 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cooldown", type=float, default=1.0)
     ap.add_argument("--timeout", type=float, default=None, help="kill the workload after N seconds")
     ap.add_argument("--as-user", default=None, help="run the workload as this user (via sudo -u)")
-    ap.add_argument("--workdir", default=None, help="workload cwd (default: --as-user's home, or .)")
+    ap.add_argument(
+        "--workdir", default=None, help="workload cwd (default: --as-user's home, or .)"
+    )
     ap.add_argument(
         "--meta", action="append", default=[], help="KEY=VALUE stored in meta.json extra"
     )
@@ -184,6 +232,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="shell command run in the workdir after tracing stops (e.g. the test suite); "
         "its exit code says whether the run achieved its task",
+    )
+    ap.add_argument(
+        "--interactive",
+        action="store_true",
+        help="attach the workload to this terminal, for real human sessions (category shell); "
+        "no workload.log",
     )
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- <command to run>")
     args = ap.parse_args(argv)
@@ -197,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(str(e))
     if platform.system() != "Linux":
         sys.exit("collect only works on Linux (use the Ubuntu VM)")
+    if args.interactive and not sys.stdin.isatty():
+        ap.error("--interactive needs a terminal")
     import pwd  # Unix only, so imported after the platform check
 
     if args.as_user is not None:
@@ -210,56 +266,75 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out) / run_id
     out.mkdir(parents=True, exist_ok=False)
 
-    trace_f = open(out / "trace.tsv", "wb")
-    err_f = open(out / "bpftrace.err", "wb")
-    tracer = subprocess.Popen(bpftrace_command(args.script), stdout=trace_f, stderr=err_f)
-    ready_s = wait_for_trace_header(out / "trace.tsv", tracer, args.attach_timeout)
-    if ready_s is None:
-        if tracer.poll() is None:
-            tracer.send_signal(signal.SIGINT)
-            tracer.wait(timeout=10)
-        err = (out / "bpftrace.err").read_text(errors="replace")[-500:]
-        sys.exit(
-            f"bpftrace was not ready after {args.attach_timeout:.0f} s (sudo credentials not "
-            "cached with `sudo -v`, the probe script failed to compile, or it prints no "
-            f"{TRACE_HEADER.decode()} line in BEGIN); {out} is incomplete:\n{err}"
-        )
-    time.sleep(args.warmup)
-
-    marker = root_marker(run_id)
-    # stdin from /dev/null: a workload must never wait for keyboard input (an agent that asks a
-    # question would hang until --timeout). Output goes to a file, so every run sees the same
-    # non-terminal stdout however the collector itself was started.
-    log_f = open(out / "workload.log", "wb")
-    t_start, t_start_wall = time.monotonic_ns(), time.time_ns()
-    work = subprocess.Popen(
-        workload_command(cmd, args.as_user, workdir),
-        cwd=launch_cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=log_f,
-        stderr=subprocess.STDOUT,
-        preexec_fn=_touch_marker(marker),
+    # The trace is written to a local Linux directory and moved into --out after tracing stops.
+    # On WSL, bpftrace writing straight into /mnt/<drive> silently lost up to 70% of the lines
+    # (4 of 4 test runs cut, 7 of 38 sessions of the first matrix round), with no "Lost events".
+    tmp = Path(tempfile.mkdtemp(prefix=f"ddp-{run_id}-"))
+    trace_f = open(tmp / "trace.tsv", "wb")
+    err_f = open(tmp / "bpftrace.err", "wb")
+    # In an interactive session the person's Ctrl-C goes to the terminal's foreground process
+    # group; a new session keeps it from reaching the tracer.
+    tracer = subprocess.Popen(
+        bpftrace_command(args.script),
+        stdout=trace_f,
+        stderr=err_f,
+        start_new_session=args.interactive,
     )
-    root_pid = work.pid  # pid in our namespace; sessions.resolve_root_pid finds the traced one
-    timed_out = False
-    try:
-        exit_code = work.wait(timeout=args.timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _stop_workload(work, args.as_user)
-        exit_code = work.returncode
-    t_end, t_end_wall = time.monotonic_ns(), time.time_ns()
-    log_f.close()
+    work = None
+    try:  # never leave a tracer (or a workload) running if the collector itself fails
+        ready_s = wait_for_trace_header(tmp / "trace.tsv", tracer, args.attach_timeout)
+        if ready_s is None:
+            _stop_tracer(tracer)
+            err = (tmp / "bpftrace.err").read_text(errors="replace")[-500:]
+            sys.exit(
+                f"bpftrace was not ready after {args.attach_timeout:.0f} s (sudo credentials not "
+                "cached with `sudo -v`, the probe script failed to compile, or it prints no "
+                f"{TRACE_HEADER.decode()} line in BEGIN); {out} is incomplete:\n{err}"
+            )
+        time.sleep(args.warmup)
+
+        marker = root_marker(run_id)
+        # stdin from /dev/null: a workload must never wait for keyboard input (an agent that
+        # asks a question would hang until --timeout). Output goes to a file, so every run sees
+        # the same non-terminal stdout however the collector itself was started. --interactive
+        # is the one exception: a person types into the workload through this terminal.
+        log_f = None
+        if args.interactive:
+            stdio: dict = {}
+            print(f"[collect] tracing {run_id}: work in this shell, then type exit", flush=True)
+        else:
+            log_f = open(out / "workload.log", "wb")
+            stdio = {"stdin": subprocess.DEVNULL, "stdout": log_f, "stderr": subprocess.STDOUT}
+        t_start, t_start_wall = time.monotonic_ns(), time.time_ns()
+        work = subprocess.Popen(
+            workload_command(cmd, args.as_user, workdir),
+            cwd=launch_cwd,
+            preexec_fn=_touch_marker(marker),
+            **stdio,
+        )
+        root_pid = work.pid  # our namespace's pid; resolve_root_pid finds the traced one
+        if args.interactive:  # after Popen, so the workload keeps its SIGINT
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        timed_out = False
+        try:
+            exit_code = work.wait(timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _stop_workload(work, args.as_user)
+            exit_code = work.returncode
+        t_end, t_end_wall = time.monotonic_ns(), time.time_ns()
+        if log_f is not None:
+            log_f.close()
+    except BaseException:
+        if work is not None and work.poll() is None:
+            _stop_workload(work, args.as_user)
+        _stop_tracer(tracer)
+        _save_trace(tmp, out, trace_f, err_f)  # keep what there is, for debugging
+        raise
 
     time.sleep(args.cooldown)
-    tracer.send_signal(signal.SIGINT)  # sudo relays it; bpftrace flushes on SIGINT
-    try:
-        tracer.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        subprocess.run(["sudo", "-n", "pkill", "-INT", "-f", "trace.bt"], check=False)
-        tracer.wait(timeout=10)
-    trace_f.close()
-    err_f.close()
+    _stop_tracer(tracer)
+    _save_trace(tmp, out, trace_f, err_f)
 
     check = None
     if args.post_check is not None:  # after tracing stopped, so it is not part of the session
@@ -300,7 +375,10 @@ def main(argv: list[str] | None = None) -> int:
         "run_as": args.as_user or os.environ.get("USER", ""),
         "workdir": workdir,
         "launcher": LAUNCHER_SUDO_ENV if args.as_user is not None else None,
+        "interactive": args.interactive,
     }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+    meta["completeness"] = session_completeness(str(out))
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
     with open(out / "trace.tsv", "rb") as f:
         n_lines = sum(1 for _ in f)
@@ -322,6 +400,13 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[collect] WARNING: {meta['truncated_fields']} path fields longer than "
             f"{MAX_STRLEN - 1} chars were cut off by bpftrace"
+        )
+    c = meta["completeness"]
+    if c["session_events"] == 0 or c["processes_never_exit"]:
+        print(
+            f"[collect] WARNING: incomplete session ({c['session_events']} events, "
+            f"{c['processes_never_exit']} of {c['processes']} processes never exit): the trace "
+            "lost events or the workload left a process running; do not use this run"
         )
     return 0
 
