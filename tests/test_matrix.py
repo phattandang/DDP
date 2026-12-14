@@ -12,12 +12,16 @@ import pytest
 from ddplab.agent_trace.matrix import (
     DDPWORK_SH,
     DEFAULT_MATRIX,
+    REJECTED,
     SHELL_SIM,
     collect_argv,
     collected_runs,
+    failed_agent_run,
     load_matrix,
     plan_runs,
+    reject_run,
 )
+from ddplab.agent_trace.sessions import find_runs
 
 REPOS = {p.name for p in (DDPWORK_SH.parent / "repos").iterdir() if p.is_dir()}
 AGENTS = """
@@ -144,6 +148,30 @@ def test_collected_runs_counts_by_name_and_hash(tmp_path):
         (d / "meta.json").write_text(json.dumps({"workload": name, "extra": {"workload_sha": sha}}))
     (tmp_path / "broken").mkdir()  # collector failed before writing meta.json
     assert collected_runs(tmp_path) == Counter({("a", "x"): 2, ("a", "old"): 1, ("b", "y"): 1})
+
+
+@pytest.mark.parametrize(
+    "meta, rejected",
+    [
+        ({"label": "agent", "exit_code": 1, "timed_out": False}, True),  # login, plan limit
+        ({"label": "agent", "exit_code": 0, "timed_out": False}, False),
+        ({"label": "agent", "exit_code": -15, "timed_out": True}, False),  # worked too long
+        ({"label": "benign", "exit_code": 1, "timed_out": False}, False),  # failing tests
+    ],
+)
+def test_failed_agent_run(tmp_path, meta, rejected):
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    assert (failed_agent_run(tmp_path) is not None) == rejected
+
+
+def test_rejected_runs_are_not_counted_or_loaded(tmp_path):
+    run = tmp_path / "run0"
+    run.mkdir()
+    (run / "meta.json").write_text(json.dumps({"workload": "a", "extra": {"workload_sha": "x"}}))
+    (run / "trace.tsv").write_text("")
+    dest = reject_run(run)
+    assert dest == tmp_path / REJECTED / "run0" and (dest / "meta.json").is_file()
+    assert collected_runs(tmp_path) == Counter() and find_runs(str(tmp_path)) == []
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or sys.platform == "win32", reason="needs bash")

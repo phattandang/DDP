@@ -15,7 +15,9 @@ calls `agent-trace collect`. Agent workloads run only with --include-agents, bec
 the agent's paid plan. A run counts toward its workload only if meta.json carries the same
 definition hash, so editing a workload never mixes old and new runs. Runs are ordered round by
 round (every workload once per round, shuffled within the round), so a drift over time (network,
-caches, updates) spreads over all categories instead of confounding one.
+caches, updates) spreads over all categories instead of confounding one. An agent run that exits
+non-zero without timing out (login, plan limit, outage) is moved to <out>/rejected/ and stops the
+runner; the same command resumes once the cause is fixed.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ MIN_WORKLOADS_PER_CATEGORY = 8  # docs/workloads.md: fewer and a held-out split 
 DEFAULT_MATRIX = Path(__file__).resolve().parents[3] / "scripts" / "workloads" / "matrix.yaml"
 DDPWORK_SH = Path(__file__).resolve().parents[3] / "scripts" / "workloads" / "ddpwork.sh"
 _NAME = re.compile(r"^[a-z0-9_]+$")
+REJECTED = "rejected"  # subdirectory of --out for runs kept for debugging, never for training
 
 # A person at a terminal: think, type, run, read the output, repeat. One interactive bash for the
 # whole session (it reads ~/.bashrc like a terminal would). Pauses: think time lognormal with a
@@ -179,6 +182,33 @@ def collected_runs(out_dir: str | os.PathLike) -> Counter:
     return done
 
 
+def failed_agent_run(run_dir: str | os.PathLike) -> str | None:
+    """Why a collected agent run must stay out of the dataset, or None if it may go in.
+
+    An agent that exits non-zero without timing out did not work at all (expired login, plan
+    limit, API outage): its session is agent start-up and an error, not agent activity. A failed
+    post-check is fine (the agent worked, its fix was wrong), and so is a timeout (it worked
+    too long). Benign scripts may exit non-zero by design (tests that fail).
+    """
+    meta_path = os.path.join(run_dir, "meta.json")
+    if not os.path.isfile(meta_path):
+        return None
+    with open(meta_path, encoding="utf-8") as f:
+        m = json.load(f)
+    if m.get("label") != "agent" or m.get("timed_out") or m.get("exit_code") == 0:
+        return None
+    return f"agent exited with code {m.get('exit_code')}"
+
+
+def reject_run(run_dir: str | os.PathLike) -> Path:
+    """Move a run into <out>/rejected/, where neither resume nor build-dataset looks."""
+    src = Path(run_dir)
+    dest = src.parent / REJECTED / src.name
+    dest.parent.mkdir(exist_ok=True)
+    shutil.move(str(src), str(dest))
+    return dest
+
+
 def plan_runs(
     workloads: list[Workload], done: Counter, seed: int = 0, include_agents: bool = False
 ) -> list[tuple[Workload, int]]:
@@ -296,9 +326,28 @@ def main(argv: list[str] | None = None) -> int:
         reset = subprocess.run(["bash", str(DDPWORK_SH), "reset", *([w.repo] if w.repo else [])])
         ok = reset.returncode == 0
         if ok:
+            before = set(os.listdir(args.out)) if os.path.isdir(args.out) else set()
             cmd = [sys.executable, "-m", "ddplab.agent_trace.cli", "collect"]
             cmd += collect_argv(w, k, args.out, home, agents, versions)
             ok = subprocess.run(cmd).returncode == 0
+            after = set(os.listdir(args.out)) if os.path.isdir(args.out) else set()
+            for name in sorted(after - before - {REJECTED}):
+                why = failed_agent_run(os.path.join(args.out, name))
+                if why is None:
+                    continue
+                dest = reject_run(os.path.join(args.out, name))
+                print(f"[matrix] {name}: {why}; moved to {dest}", file=sys.stderr)
+                log = dest / "workload.log"
+                if log.is_file():
+                    for line in log.read_text(errors="replace").splitlines()[-3:]:
+                        print(f"[matrix]   {line[:300]}", file=sys.stderr)
+                # every later agent run would fail the same way, and agent runs collected after
+                # the benign ones would tie the label to the collection time
+                print(
+                    "[matrix] stopping: fix the cause, then run the same command to resume",
+                    file=sys.stderr,
+                )
+                return 1
         failures = 0 if ok else failures + 1
         if failures >= args.max_failures:
             print(f"[matrix] {failures} failures in a row; stopping", file=sys.stderr)
