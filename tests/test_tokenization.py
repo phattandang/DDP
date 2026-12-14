@@ -3,9 +3,11 @@ import pytest
 from ddplab.agent_trace.schema import Event
 from ddplab.agent_trace.tokenization import (
     Vocab,
+    comm_token,
     dt_bucket,
     event_detail,
     norm_component,
+    norm_index,
     path_class,
     session_streams,
 )
@@ -40,6 +42,30 @@ def test_norm_component(raw, expected):
 )
 def test_path_class(path, expected):
     assert path_class(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("bun pool 7", "bun pool #"),  # numbered worker threads (v1 traces)
+        ("ioq-3", "ioq-#"),
+        (".claude.json.tmp.884.5a7e", ".claude.json.tmp.#"),  # temp file: pid + random part
+        ("node-v8worker", "node-v8worker"),
+        ("md5sum", "md5sum"),  # digits without a separator are part of the name
+        ("python3", "python3"),
+        ("base64", "base64"),
+    ],
+)
+def test_norm_index(raw, expected):
+    assert norm_index(raw) == expected
+
+
+def test_pid_and_index_names_share_a_token():
+    tmp = [path_class(f"/home/u/.claude.json.tmp.{p}") for p in ("103.1a2", "88412.9fe0c3dd")]
+    assert tmp == ["home_dot:.claude.json.tmp.#"] * 2
+    threads = [comm_token(Event(1, "open", 1, 1, f"Bun Pool {i}", "/x")) for i in (0, 11)]
+    assert threads == ["bun pool #"] * 2
+    assert event_detail(Event(1, "fork", 1, 2, "x", "", "ioq-6")) == "ioq-#"
 
 
 def test_exec_names_drop_versions():

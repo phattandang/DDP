@@ -18,6 +18,22 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-13 v1 collection (no model trained)
+- Question: collect the first labelled dataset, with every agent run doing real work and every session complete; before any model, what separates agent from benign sessions?
+- Data: `data/raw/v1`, 147 runs = 49 workloads x 3 (agent 30, batch 27, ci 24, cron 24, install 24, shellsim 18), trace v2, matrix as of commit `c3861f8`, `agent-trace run-matrix --out data/raw/v1 --include-agents`. Agent: Claude Code 2.1.341 (`claude -p ... --dangerously-skip-permissions`, model Opus 5.5) as `ddpwork`, on the owner's plan. Collected 2026-12-13 between 19:00 and 21:54 PST: 14 runs, a stop at the plan limit, then 133 runs in 61 min.
+- Result:
+  - 147 of 147 sessions complete (no process left without an exit), 0 load warnings, 0 lost events. 1,469 windows at 512/256.
+  - Agent runs: 30 of 30 exit 0 and pass their post-check; 3-9 turns, 11-45 s, 2,951-8,247 events, about 66 processes each.
+  - Median events (range) and seconds: agent 3,630 (2,951-8,247) 25 s; batch 696 (135-9,057) 1 s; ci 766 (136-1,825) 0 s; cron 1,488 (120-6,194) 46 s; install 4,159 (1,461-8,570) 8 s; shellsim 924 (571-1,419) 67 s.
+  - Sessions with network: agent 30/30, install 24/24, cron 6/24, shellsim 3/18, batch and ci 0.
+- What surprised me / what I distrust:
+  - The plan's 5-hour limit refused the 4th agent run (the window was shared with the owner's interactive use). Claude Code exits 1 then; `run-matrix` now moves such a run to `rejected/` and stops, so no empty agent session entered the set.
+  - That refused run passed its post-check: the docstrings task's check passed on the untouched repo. Fixed (the task asks for doctest examples, the check requires them); all 10 agent post-checks now fail on the baseline, checked before resuming.
+  - pid- and index-numbered names (`.claude.json.tmp.<pid>.<random>`, `Bun Pool 7`, `ioq-3`) made one token per pid. `norm_index` in tokenization: event tokens 213 to 177 (seen in one session only: 33 to 3), comm tokens 107 to 91 (5 to 1).
+  - The classes are trivially separable. 29 event tokens occur only in agent sessions: agent identity (`exec:claude`, `fork:bun pool #`, `open:home_dot:.claude*`, `dns:llm`, `connect:https:llm`, telemetry) and how Claude Code launches commands (login shell: `.bash_profile`, `.profile`; `timeout`, `env`, `locale`, `xargs`). Duration and network presence separate most benign categories too. A model on raw tokens will score near 100%, and that number says nothing.
+  - One agent, one model, 10 small tasks in two toy repos, all solved in under a minute. Real agent sessions are longer and messier.
+- Next step: build the dataset with a group split and train the baseline three ways: raw tokens, agent identity masked, identity and launch style masked; compare per category with paired tests. Add benign workloads that break the remaining shortcuts (scripts that call LLM APIs, login shells, `timeout`/`xargs` pipelines) and real interactive sessions.
+
 ### 2026-12-13 benign matrix smoke round (no model trained)
 - Question: does every benign workload in `scripts/workloads/matrix.yaml` run, and does each run yield a complete session with the right network classes?
 - Data: `data/raw/matrix_smoke`, one run of each of the 39 benign workloads (ci 8, batch 9, cron 8, install 8, shellsim 6), trace v2, `agent-trace run-matrix --runs 1`. Validation only, not a dataset.

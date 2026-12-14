@@ -21,6 +21,7 @@ N_DT_BUCKETS = 24
 _RE_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _RE_HEX = re.compile(r"^[0-9a-f]{8,}$")
 _RE_VERSION_SUFFIX = re.compile(r"\d+(\.\d+)*$")
+_RE_INDEX_SUFFIX = re.compile(r"([.\s_-])\d.*$")
 _WORK_EXTS = {
     "py", "js", "ts", "tsx", "jsx", "json", "md", "txt", "yaml", "yml", "toml",
     "lock", "sh", "c", "h", "rs", "go", "log", "pyc", "cfg", "ini", "html", "css",
@@ -35,6 +36,17 @@ def norm_component(name: str) -> str:
     if low.startswith("tmp") and len(low) > 6:
         return "tmp*"
     return low
+
+
+def norm_index(name: str) -> str:
+    """Replace a number after a separator, and whatever follows it, with '#'.
+
+    Real traces have temp files named after a pid plus a random part (.claude.json.tmp.884.5a7)
+    and numbered worker threads (bun pool 7, ioq-3): one token per pid or index, most of them
+    seen in a single session. Digits without a separator (md5sum, base64, python3) are part of
+    the name and stay.
+    """
+    return _RE_INDEX_SUFFIX.sub(r"\1#", name)
 
 
 def _ext_class(filename: str) -> str:
@@ -66,7 +78,7 @@ def path_class(path: str) -> str:
         if not rest:
             return "home"
         if rest[0].startswith("."):
-            return "home_dot:" + norm_component(rest[0])[:20]
+            return "home_dot:" + norm_index(norm_component(rest[0]))[:20]
         return "home_work:" + _ext_class(rest[-1])
     if not path.startswith("/"):
         return "rel:" + _ext_class(path)
@@ -85,7 +97,7 @@ def event_detail(e: Event) -> str:
     if e.kind == "open":
         return path_class(e.a1)
     if e.kind == "fork":
-        return norm_component(e.a2) if e.a2 else ""
+        return norm_index(norm_component(e.a2)) if e.a2 else ""
     if e.kind == "connect":
         return connect_detail(e.a1, e.a2)
     if e.kind == "dns":
@@ -98,7 +110,7 @@ def event_token(e: Event) -> str:
 
 
 def comm_token(e: Event) -> str:
-    return norm_component(e.comm)
+    return norm_index(norm_component(e.comm))
 
 
 def dt_bucket(delta_ns: int) -> int:
