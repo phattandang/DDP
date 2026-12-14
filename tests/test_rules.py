@@ -27,3 +27,16 @@ def test_rule_reports_score_every_session_once(tmp_path):
         sids = [s["sid"] for s in rep["sessions"]]
         assert len(sids) == len(set(sids)) == rep["n_sessions"] == 30
         assert len(rep["rule"]["folds"]) == 3
+
+
+def test_rule_reports_on_new_runs_score_each_once(tmp_path):
+    raw, new = tmp_path / "raw", tmp_path / "new"
+    generate(str(raw), n_workloads=3, runs_per_workload=2, seed=0)
+    generate(str(new), n_workloads=3, runs_per_workload=1, seed=5)
+    reps = rule_reports(str(raw), n_folds=3, seed=0, n_boot=0, test_raw=str(new))
+    for rep in reps.values():
+        sids = [s["sid"] for s in rep["sessions"]]
+        assert len(sids) == len(set(sids)) == 15
+        assert all(sid.endswith(s["group"]) for sid, s in zip(sids, rep["sessions"], strict=True))
+    with pytest.raises(ValueError, match="never saw"):
+        rule_reports(str(raw), n_folds=3, test_raw=str(new), group_map={"synth_": "x_"})

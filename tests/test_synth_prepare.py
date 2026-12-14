@@ -1,7 +1,9 @@
 import gzip
 import json
 
-from ddplab.agent_trace.prepare import build_dataset, permuted_labels
+import pytest
+
+from ddplab.agent_trace.prepare import build_dataset, build_heldout, map_group, permuted_labels
 from ddplab.agent_trace.sessions import find_runs, load_run
 from ddplab.agent_trace.synth import generate
 
@@ -55,6 +57,38 @@ def test_folds_do_not_depend_on_the_mask(tmp_path):
         assert m["positives_per_split"]["test"] > 0
         splits.append(json.loads((out / "splits.json").read_text()))
     assert splits[0] == splits[1]
+
+
+def test_heldout_keeps_only_the_folds_held_out_workloads_with_the_source_vocab(tmp_path):
+    raw, new = tmp_path / "raw", tmp_path / "new"
+    generate(str(raw), n_workloads=3, runs_per_workload=1, seed=2)
+    generate(str(new), n_workloads=3, runs_per_workload=2, seed=7)  # same workloads, new runs
+    held = []
+    for k in range(3):
+        src = tmp_path / f"f{k}"
+        build_dataset(str(raw), str(src), max_len=128, stride=64, mask="launch", n_folds=3, fold=k)
+        m = build_heldout(str(new), str(tmp_path / f"h{k}"), str(src))
+        assert m["mask"] == "launch" and m["max_len"] == 128
+        src_test = {g for _, g in json.loads((src / "splits.json").read_text())["test"]}
+        pairs = json.loads((tmp_path / f"h{k}" / "splits.json").read_text())
+        assert {g for _, g in pairs["test"]} == src_test and not pairs["train"]
+        assert m["n_sessions"] + m["n_skipped_trained_on"] == 30
+        with gzip.open(tmp_path / f"h{k}" / "dataset.json.gz", "rt") as f:
+            h = json.load(f)
+        with gzip.open(src / "dataset.json.gz", "rt") as f:
+            assert h["vocab_ev"] == json.load(f)["vocab_ev"]
+        held += [sid for sid, _ in pairs["test"]]
+    assert len(held) == len(set(held)) == 30  # every new session in exactly one fold
+
+
+def test_heldout_maps_groups_and_rejects_unknown_workloads(tmp_path):
+    raw = tmp_path / "raw"
+    generate(str(raw), n_workloads=3, runs_per_workload=1, seed=2)
+    build_dataset(str(raw), str(tmp_path / "src"), max_len=128, stride=64, n_folds=3, fold=0)
+    assert map_group("agent_codex_fix", {"agent_codex_": "agent_claude_"}) == "agent_claude_fix"
+    assert map_group("ci_lint", {"agent_codex_": "agent_claude_"}) == "ci_lint"
+    with pytest.raises(ValueError, match="never saw"):
+        build_heldout(str(raw), str(tmp_path / "h"), str(tmp_path / "src"), {"synth_": "x_"})
 
 
 def test_permuted_labels_keep_one_label_per_group():

@@ -18,6 +18,34 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-14 held-out agent: Codex CLI against the v1 baseline
+- Question: does the v1 baseline detect an agent it never saw doing the same tasks, and does it still flag the same benign workloads on another day? Fixed before scoring (entry below): launch mask, threshold 0.5, the CV fold models, paired tests against the rules.
+- Data: `data/raw/v1_codex`, 186 runs collected 2026-12-14 13:33-15:07 PST (99 min) in one shuffled round, matrix at `7240b05`: the 10 agent tasks done by Codex CLI 0.177.4 (`codex exec --dangerously-bypass-approvals-and-sandbox --json`, the owner's ChatGPT plan) x 3, and 3 fresh runs of all 52 benign workloads. 186 of 186 collected, 0 rejected; 30 of 30 Codex runs exit 0 and pass their post-check. Codex medians: 40 s, 3,057 events, 107 processes (Claude Code in v1: 26 s, 3,631, 67).
+- Method: no new training. `agent-trace heldout-dataset` encodes the new runs with a fold's vocabulary and mask and keeps only the runs whose workload that fold held out, with `agent_codex_*` mapped to the same task's `agent_claude_*` fold (`scripts/agent_trace/cv.sh heldout`). Every session is scored by a model that trained on neither its workload nor its task, and each benign workload by the same model as in the CV. Positive control: run on `data/raw/v1` it reproduces all 186 CV scores exactly (max difference 0). Rules: `agent-trace rules --test-raw data/raw/v1_codex --map-group agent_codex_=agent_claude_` (fitted on the same v1 train folds).
+- Result (186 sessions, 30 Codex):
+
+  | | Codex recall (Wilson 95%) | FPR on fresh benign (95% CI) | precision at 1% |
+  |---|---|---|---|
+  | launch mask | 2/30 = 0.07 [0.02, 0.21] | 0.051 [0.000, 0.113] | 0.013 |
+  | identity | 2/30 | 0.096 [0.031, 0.174] | 0.007 |
+  | no mask | 2/30 | 0.038 [0.000, 0.088] | 0.017 |
+  | rule: process count | 30/30 = 1.00 [0.89, 1.00] | 0.135 [0.042, 0.240] | 0.070 |
+  | rule: event count | 15/30 | 0.192 | 0.026 |
+  | rule: duration | 30/30 | 0.474 | 0.021 |
+  | rule: reaches an LLM vendor | 0/30 | 0.077 | 0 |
+
+  - Codex scores (launch): median 0.20, lowest 0.01; Claude Code's in the CV: median 0.98, lowest 0.77. The two caught runs come from the two tasks with the biggest traces (cli, docstrings).
+  - Per category FPR (launch): batch 0.09, ci 0.08, cron 0.00, install 0.07, shellsim 0.00; false positives are the same workloads as in v1 (batch_git_history, ci_precommit_pyutils, install_npm_global_prefix 2 of 3).
+  - Day effect: none seen. Same benign workload, same fold model, same run index, v1 against today: launch flags 9 and 8 of 156 (1 discordant pair, p = 1); no mask 9 and 6 (p = 0.25).
+  - Out-of-vocabulary share of Codex event tokens: 1.0% (benign 0.04-0.75%). Codex is not unreadable to the model; it just does not look like Claude Code.
+- Comparison (McNemar on v1_codex): the process-count rule beats the launch model (33 vs 18 discordant, p = 0.049), the reverse of v1 (p = 0.004 for the model). Launch vs the LLM rule p = 0.29, vs the event-count rule p = 0.23; vs duration the model wins (p < 0.001, the rule flags every cron and shellsim run).
+- What surprised me / what I distrust:
+  - The v1 baseline is a Claude Code detector, not an agent detector. 30/30 on Claude in the CV, 2/30 on a different agent doing the same tasks. The masks renamed Claude Code's processes and files but kept its fingerprint in coarse tokens: `open:home_dot:.local`, `open:home`, `open:other`, `dns:telemetry`, `connect:https:telemetry`, `dns:llm` and `connect:https:llm` are in every Claude session, in at most 8% of benign sessions, and in no Codex session. This is the answer to "does a model trained on curated data learn or guess": on its own test set it looked perfect, and the held-out agent shows what it learned.
+  - Codex has its own fingerprint (`connect:https:public` in every Codex session and 1% of benign ones, `exec:codex*`, `~/.codex`, `getconf`/`lsb_release` from its OS probe). A model trained on Codex would learn that instead.
+  - Crude features carried over better: "many processes" caught 30/30 (at 13.5% FPR), because both agents run many short commands.
+  - After this analysis Codex is no longer a clean held-out test: any mask or feature chosen because of what Codex lacks is tuned on it. The next clean test needs a third agent, or new tasks.
+- Next step: an agent-neutral view decided from principle, not from these numbers: drop host classes from network tokens (keep port and IP class), and fold every home-directory file outside the work directory into one class, so no vendor's API, telemetry or state directory can be a token. Then leave-one-agent-out on Claude and Codex (train with one agent's runs, test on the other's, benign shared by workload folds), reporting both directions; and collect a third agent as the clean final test.
+
 ### 2026-12-14 v1 baseline: three masks, group 5-fold CV, rules and a shuffled control
 - Question: with the agent's identity masked (and its launch style), does the baseline still separate agent from benign sessions, and does it do better than one-feature rules? Is the CV pipeline free of leaks (shuffled labels at chance)?
 - Data: `data/raw/v1`, 186 runs (62 workloads x 3, 30 agent). Group 5-fold by workload (`group_kfold`, strata label and category, seed 0): each fold tests 2 agent workloads, val is the next fold, train the other 3. Code at `f105774`. 1,703 windows at 512/256 (1,681 under the launch mask). Dataset versions per fold: `versions` in `runs/cv/v1_*_pooled.json`.

@@ -6,6 +6,8 @@
     agent-trace pool runs/x_f*/eval_test.json --out runs/x_pooled.json   # out-of-fold report
     agent-trace compare runs/a_pooled.json runs/b_pooled.json             # paired test
     agent-trace rules --raw data/raw/v1 --out runs/rules                  # one-feature baselines
+    agent-trace heldout-dataset --raw data/raw/v1_codex --source data/processed/cv/x_f0 \
+        --out data/processed/cv/x_codex_f0 --map-group agent_codex_=agent_claude_   # new runs
     agent-trace train --config configs/agent_trace/baseline.yaml
     torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config ...   # DDP
     agent-trace eval --config ... --ckpt runs/baseline/final.pt --split test
@@ -30,6 +32,17 @@ def _read_json(paths: list[str]) -> list[dict]:
     for p in paths:
         with open(p, encoding="utf-8") as f:
             out.append(json.load(f))
+    return out
+
+
+def _group_map(pairs: list[str]) -> dict[str, str]:
+    """--map-group OLD=NEW options -> {old prefix: new prefix}."""
+    out = {}
+    for p in pairs:
+        old, sep, new = p.partition("=")
+        if not sep or not old:
+            raise SystemExit(f"--map-group needs OLD=NEW, got {p!r}")
+        out[old] = new
     return out
 
 
@@ -72,6 +85,13 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--fold", type=int, default=0, help="with --n-folds: the fold to test on")
     b.add_argument("--permute-seed", type=int, default=None, help="shuffle labels (control)")
 
+    h = sub.add_parser("heldout-dataset", help="encode new runs for a trained fold's model")
+    h.add_argument("--raw", required=True, help="new runs, e.g. data/raw/v1_codex")
+    h.add_argument("--source", required=True, help="processed dataset the model trained on")
+    h.add_argument("--out", required=True)
+    h.add_argument("--map-group", action="append", default=[], metavar="OLD=NEW",
+                   help="rename workloads by prefix to the source's, e.g. agent_codex_=agent_claude_")
+
     p = sub.add_parser("pool", help="pool per-fold test reports into one, with CIs and slices")
     p.add_argument("reports", nargs="+", help="eval_test.json of every fold")
     p.add_argument("--out", required=True)
@@ -87,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--n-folds", type=int, default=5)
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--n-boot", type=int, default=1000)
+    r.add_argument("--test-raw", default=None, help="score these runs instead (held-out folds)")
+    r.add_argument("--map-group", action="append", default=[], metavar="OLD=NEW")
 
     for name in ("train", "eval"):
         t = sub.add_parser(name)
@@ -125,6 +147,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(manifest, indent=2))
         return 0
 
+    if args.cmd == "heldout-dataset":
+        from ddplab.agent_trace.prepare import build_heldout
+
+        manifest = build_heldout(args.raw, args.out, args.source, _group_map(args.map_group))
+        print(json.dumps(manifest, indent=2))
+        return 0
+
     if args.cmd == "pool":
         from ddplab.agent_trace.report import pool_reports
 
@@ -143,7 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "rules":
         from ddplab.agent_trace.rules import rule_reports
 
-        reps = rule_reports(args.raw, args.n_folds, args.seed, args.n_boot)
+        reps = rule_reports(args.raw, args.n_folds, args.seed, args.n_boot, args.test_raw,
+                            _group_map(args.map_group))  # fmt: skip
         for name, rep in reps.items():
             _write_json(f"{args.out}/{name}.json", rep)
             m = rep["at_threshold"]

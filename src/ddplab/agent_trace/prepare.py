@@ -153,6 +153,121 @@ def build_dataset(
         },
     }
 
+    pairs = {
+        name: sorted({(sessions[i].session_id, groups[i]) for i in idxs})
+        for name, idxs in split.items()
+    }
+    _write_dataset(out_dir, items, item_split, vocab_ev, vocab_comm, manifest, pairs)
+    return manifest
+
+
+def map_group(group: str, group_map: dict[str, str] | None) -> str:
+    """Rename a group by the first prefix of group_map it starts with (old prefix -> new)."""
+    for old, new in (group_map or {}).items():
+        if group.startswith(old):
+            return new + group[len(old) :]
+    return group
+
+
+def build_heldout(
+    raw_dir: str, out_dir: str, source_dir: str, group_map: dict[str, str] | None = None
+) -> dict:
+    """Encode new runs for the model trained on source_dir's dataset: its vocabulary, mask,
+    window length and stride; nothing is rebuilt from the new runs.
+
+    Only sessions whose workload the source held out (its test split) are kept, all as test.
+    group_map renames workloads by prefix first, so that a new agent's task counts as held out
+    where the same task of the trained agent was ("agent_codex_" -> "agent_claude_"). Every kept
+    session is then scored by a model that trained on neither its workload nor its task, as in
+    the cross-validation, and the reports of one model's folds pool into a single report with
+    every new session once. A workload the source never saw cannot be placed: an error.
+    """
+    src = load_processed(source_dir)
+    sm = src["manifest"]
+    if sm.get("permute_seed") is not None:
+        raise ValueError("the source was trained on shuffled labels (a control): nothing to test")
+    with open(os.path.join(source_dir, "splits.json"), encoding="utf-8") as f:
+        src_pairs = json.load(f)
+    held_out = {g for _, g in src_pairs["test"]}
+    known = {g for pairs in src_pairs.values() for _, g in pairs}
+
+    sessions = load_sessions(raw_dir)
+    groups, _ = split_keys(sessions, sm["split_by"])
+    mapped = [map_group(g, group_map) for g in groups]
+    unknown = sorted(set(mapped) - known)
+    if unknown:
+        raise ValueError(f"workloads the source dataset never saw: {unknown}")
+    keep = [i for i, g in enumerate(mapped) if g in held_out]
+
+    vocab_ev, vocab_comm = Vocab(src["vocab_ev"]), Vocab(src["vocab_comm"])
+    items: list[dict] = []
+    unk: dict[str, Counter] = {}
+    for i in keep:
+        s = sessions[i]
+        toks, comms, dts = session_streams(s.events, sm["mask"])
+        ev_ids, comm_ids = vocab_ev.encode(toks), vocab_comm.encode(comms)
+        c = unk.setdefault(s.category, Counter())
+        c["n"] += len(ev_ids)
+        c["ev"] += ev_ids.count(Vocab.UNK)
+        c["comm"] += comm_ids.count(Vocab.UNK)
+        for a, b in windows(len(ev_ids), sm["max_len"], sm["stride"]):
+            items.append(
+                {
+                    "sid": s.session_id,
+                    "y": s.y,
+                    "category": s.category,
+                    "group": groups[i],
+                    "ev": ev_ids[a:b],
+                    "comm": comm_ids[a:b],
+                    "dt": dts[a:b],
+                }
+            )
+    item_split = {"train": [], "val": [], "test": list(range(len(items)))}
+    kept = sorted((sessions[i].session_id, groups[i]) for i in keep)
+    version = hashlib.sha256(
+        json.dumps([kept, sm["dataset_version"], group_map or {}]).encode()
+    ).hexdigest()[:12]
+    manifest = {
+        "dataset_version": version,
+        "source_dir": source_dir,
+        "source_version": sm["dataset_version"],
+        "group_map": group_map or {},
+        "n_sessions": len(keep),
+        "n_skipped_trained_on": len(sessions) - len(keep),
+        "n_windows": len(items),
+        "max_len": sm["max_len"],
+        "stride": sm["stride"],
+        "split_by": sm["split_by"],
+        "mask": sm["mask"],
+        "seed": sm["seed"],
+        "vocab_ev": len(vocab_ev),
+        "vocab_comm": len(vocab_comm),
+        "unk_rate": {
+            cat: {k: round(c[k] / max(c["n"], 1), 4) for k in ("ev", "comm")}
+            for cat, c in sorted(unk.items())
+        },
+        "labels": LABELS,
+        "sessions_per_split": {"train": 0, "val": 0, "test": len(keep)},
+        "windows_per_split": {k: len(v) for k, v in item_split.items()},
+        "positives_per_split": {"train": 0, "val": 0, "test": sum(sessions[i].y for i in keep)},
+        "categories_per_split": {
+            "test": dict(sorted(Counter(sessions[i].category for i in keep).items()))
+        },
+    }
+    pairs = {"train": [], "val": [], "test": kept}
+    _write_dataset(out_dir, items, item_split, vocab_ev, vocab_comm, manifest, pairs)
+    return manifest
+
+
+def _write_dataset(
+    out_dir: str,
+    items: list[dict],
+    item_split: dict[str, list[int]],
+    vocab_ev: Vocab,
+    vocab_comm: Vocab,
+    manifest: dict,
+    pairs: dict[str, list],
+) -> None:
     os.makedirs(out_dir, exist_ok=True)
     with gzip.open(os.path.join(out_dir, "dataset.json.gz"), "wt", encoding="utf-8") as f:
         json.dump(
@@ -168,15 +283,7 @@ def build_dataset(
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
     with open(os.path.join(out_dir, "splits.json"), "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                name: sorted({(sessions[i].session_id, groups[i]) for i in idxs})
-                for name, idxs in split.items()
-            },
-            f,
-            indent=2,
-        )
-    return manifest
+        json.dump(pairs, f, indent=2)
 
 
 def load_processed(processed_dir: str) -> dict:

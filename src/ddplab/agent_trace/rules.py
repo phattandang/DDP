@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ddplab.agent_trace.network import connect_detail, host_class
-from ddplab.agent_trace.prepare import load_sessions, split_keys
+from ddplab.agent_trace.prepare import load_sessions, map_group, split_keys
 from ddplab.agent_trace.report import summarize
 from ddplab.agent_trace.schema import Session
 from ddplab.agent_trace.splits import fold_split, group_kfold
@@ -78,26 +78,47 @@ def apply_rule(x: float, t: float, d: int) -> int:
 
 
 def rule_reports(
-    raw_dir: str, n_folds: int = 5, seed: int = 0, n_boot: int = 1000
+    raw_dir: str,
+    n_folds: int = 5,
+    seed: int = 0,
+    n_boot: int = 1000,
+    test_raw: str | None = None,
+    group_map: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Out-of-fold report of every rule, with the threshold each fold chose."""
+    """Out-of-fold report of every rule, with the threshold each fold chose.
+
+    With test_raw, each fold's rule scores the new runs whose workload (renamed by group_map,
+    as in prepare.build_heldout) that fold held out, instead of raw_dir's own test fold. The
+    reports then pair up with the model's held-out reports session by session.
+    """
     sessions = load_sessions(raw_dir)
     groups, strata = split_keys(sessions, "workload")
     labels = [s.y for s in sessions]
     fold_ids = group_kfold(groups, labels, n_folds=n_folds, seed=seed, strata=strata)
+    tests, test_groups, test_folds = sessions, groups, fold_ids
+    if test_raw is not None:
+        fold_of = dict(zip(groups, fold_ids, strict=True))
+        tests = load_sessions(test_raw)
+        test_groups, _ = split_keys(tests, "workload")
+        mapped = [map_group(g, group_map) for g in test_groups]
+        unknown = sorted(set(mapped) - set(fold_of))
+        if unknown:
+            raise ValueError(f"workloads {raw_dir} never saw: {unknown}")
+        test_folds = [fold_of[g] for g in mapped]
     out: dict[str, dict[str, Any]] = {}
     for name, feature in FEATURES.items():
         x = [feature(s) for s in sessions]
+        x_test = x if test_raw is None else [feature(s) for s in tests]
         rows: list[tuple] = []
         fitted = []
         for k in range(n_folds):
             split = fold_split(fold_ids, k, n_folds)
             t, d = fit_rule([x[i] for i in split["train"]], [labels[i] for i in split["train"]])
             fitted.append({"fold": k, "threshold": t, "direction": d})
-            for i in split["test"]:
-                s = sessions[i]
-                rows.append((s.session_id, labels[i], float(apply_rule(x[i], t, d)), s.category,
-                             groups[i]))  # fmt: skip
+            for i, s in enumerate(tests):
+                if test_folds[i] == k:
+                    score = float(apply_rule(x_test[i], t, d))
+                    rows.append((s.session_id, s.y, score, s.category, test_groups[i]))
         rep = summarize(rows, threshold=0.5, n_boot=n_boot, seed=seed)
         rep["rule"] = {"feature": name, "folds": fitted}
         rep["note"] = "scores are 0/1 rule outputs, so pr_auc is not a ranking metric here"
