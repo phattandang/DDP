@@ -30,10 +30,13 @@ WORK=$HOME/work
 # fixed dates make the baseline commit hash depend only on the template content
 export GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z"
 # never deleted by reset; .cache and .npm are download caches that do not change behaviour
-PROTECTED=(work .ddp .claude .claude.json .cache .npm)
+PROTECTED=(work .ddp .claude .claude.json .codex .cache .npm)
 # what of ~/.claude belongs to the start state; history, projects, sessions etc. do not
 CLAUDE_KEEP=(settings.json plugins cache policy-limits.json policy-limits.json.signature.json
   policy-limits.json.stamp.json remote-settings.json remote-settings.json.synced-at)
+# the same for ~/.codex. Each agent's login (~/.claude/.credentials.json, ~/.codex/auth.json) is
+# never copied, restored or deleted: reset keeps it, snapshot leaves it out of the start state.
+CODEX_KEEP=(config.toml)
 
 build_venv() {
   local r=$1
@@ -51,8 +54,8 @@ venv_ok() {
   diff -q <("$r/.venv/bin/pip" freeze --disable-pip-version-check) "$r/.venv/.ddp-freeze" > /dev/null
 }
 
-claude_running() {
-  pgrep -u "$WU" -x claude || true
+agent_running() {
+  pgrep -u "$WU" -x 'claude|codex' || true
 }
 
 cmd_setup() {
@@ -76,12 +79,15 @@ cmd_setup() {
 
 cmd_snapshot() {
   local pids
-  pids=$(claude_running)
-  [ -z "$pids" ] || { echo "claude is running as $WU (pids $pids); exit it first" >&2; exit 1; }
+  pids=$(agent_running)
+  [ -z "$pids" ] || { echo "an agent is running as $WU (pids $pids); exit it first" >&2; exit 1; }
   rm -rf "$GOLDEN"
-  mkdir -p "$GOLDEN/claude" "$GOLDEN/home"
+  mkdir -p "$GOLDEN/claude" "$GOLDEN/codex" "$GOLDEN/home"
   for item in "${CLAUDE_KEEP[@]}"; do
     if [ -e "$HOME/.claude/$item" ]; then cp -a "$HOME/.claude/$item" "$GOLDEN/claude/"; fi
+  done
+  for item in "${CODEX_KEEP[@]}"; do
+    if [ -e "$HOME/.codex/$item" ]; then cp -a "$HOME/.codex/$item" "$GOLDEN/codex/"; fi
   done
   python3 - "$HOME/.claude.json" "$GOLDEN/claude.json" <<'EOF'
 import json, sys
@@ -97,6 +103,7 @@ EOF
   if [ -d "$HOME/.local" ]; then tar -C "$HOME" -cf "$GOLDEN/local.tar" .local; fi
   (cd "$HOME" && ls -A) > "$GOLDEN/home-entries"
   echo "snapshot: ~/.claude [$(ls -A "$GOLDEN/claude" | tr '\n' ' ')] + .claude.json (projects emptied)"
+  echo "          ~/.codex [$(ls -A "$GOLDEN/codex" | tr '\n' ' ')]"
   echo "          home entries kept by reset: $(tr '\n' ' ' < "$GOLDEN/home-entries")"
 }
 
@@ -106,6 +113,13 @@ reset_agent_and_home() {
   find "$HOME/.claude" -mindepth 1 -maxdepth 1 ! -name .credentials.json -exec rm -rf {} +
   cp -a "$GOLDEN/claude/." "$HOME/.claude/"
   cp -a "$GOLDEN/claude.json" "$HOME/.claude.json"
+  if [ -d "$HOME/.codex" ]; then  # sessions, history, logs and caches go; the login stays
+    find "$HOME/.codex" -mindepth 1 -maxdepth 1 ! -name auth.json -exec rm -rf {} +
+  fi
+  if [ -d "$GOLDEN/codex" ] && [ -n "$(ls -A "$GOLDEN/codex")" ]; then
+    mkdir -p "$HOME/.codex"
+    cp -a "$GOLDEN/codex/." "$HOME/.codex/"
+  fi
   for p in "$HOME"/.[!.]* "$HOME"/*; do
     [ -e "$p" ] || continue
     n=$(basename "$p")
@@ -141,8 +155,8 @@ reset_scratch() {
 cmd_reset() {
   [ -f "$GOLDEN/claude.json" ] || { echo "no start state saved; run snapshot first" >&2; exit 1; }
   local pids
-  pids=$(claude_running)
-  [ -z "$pids" ] || { echo "claude is running as $WU (pids $pids); exit it first" >&2; exit 1; }
+  pids=$(agent_running)
+  [ -z "$pids" ] || { echo "an agent is running as $WU (pids $pids); exit it first" >&2; exit 1; }
   reset_agent_and_home
   reset_scratch
   for name in "$@"; do reset_repo "$name"; done
@@ -150,7 +164,8 @@ cmd_reset() {
 
 cmd_status() {
   echo "start state saved: $([ -f "$GOLDEN/claude.json" ] && echo yes || echo no)"
-  echo "claude running as $WU: $(claude_running | tr '\n' ' ')"
+  echo "agent running as $WU: $(agent_running | tr '\n' ' ')"
+  echo "codex login saved: $([ -f "$HOME/.codex/auth.json" ] && echo yes || echo no)"
   for r in "$WORK"/*/; do
     [ -d "$r/.git" ] || continue
     local dirty

@@ -36,11 +36,11 @@ scripts/workloads/ddpwork.sh status
 
 `reset` puts back everything a previous run could have changed, so runs are independent and late runs look like early ones:
 
-- **Agent state:** `~/.claude` and `~/.claude.json` from the snapshot (history, per-project state and memory gone). The live `~/.claude/.credentials.json` is kept, because Claude rotates its tokens and an old copy would break the login.
+- **Agent state:** `~/.claude` and `~/.claude.json` from the snapshot (history, per-project state and memory gone). The live `~/.claude/.credentials.json` is kept, because Claude rotates its tokens and an old copy would break the login. `~/.codex` the same way: emptied except the login (`auth.json`), then its `config.toml` from the snapshot.
 - **Home:** entries created since the snapshot (e.g. `~/.gitconfig`, `~/.config`) are removed. Shell dotfiles and `~/.local` are restored. Download caches (`~/.cache`, `~/.npm`) stay.
 - **Repos:** checked out at `baseline` on `main`, other branches, tags and stashes deleted, untracked files removed. `.venv` is rebuilt only if a run changed its packages.
 
-`reset` refuses to run while `claude` is running as `ddpwork`. Re-run `snapshot` only on purpose (for example after a deliberate agent upgrade), and record it in the experiment log, because it changes every later run's starting state.
+`reset` refuses to run while `claude` or `codex` is running as `ddpwork`. Re-run `snapshot` only on purpose (for example after a deliberate agent upgrade), and record it in the experiment log, because it changes every later run's starting state.
 
 Per-run routine:
 
@@ -68,6 +68,7 @@ agent-trace run-matrix --out data/raw/v1 --only '^cron_' --runs 1
 - **An agent that exits non-zero stops the runner.** Without a timeout, a non-zero exit means the agent never worked (expired login, plan usage limit, API outage). The run moves to `<out>/rejected/`, which resume and `build-dataset` ignore, and the runner stops. Continuing would leave the agent runs to a later day while the benign ones finish now. Fix the cause and rerun the same command. A failed post-check or a timeout is kept: the agent worked.
 - **Resumable and change-safe.** A run counts toward its workload only if `meta.json` carries the same definition hash (`extra.workload_sha`). Editing a workload starts its count from zero. Collect into a new `--out` after editing, so old and new definitions never share a dataset.
 - **Order.** Round by round, every workload once per round, shuffled within the round. A drift over time (network, caches, updates) then spreads over all categories instead of confounding one.
+- **A held-out agent.** The `agent_codex_*` workloads give the Claude Code tasks, word for word, to the Codex CLI (installed system-wide and pinned, like Claude Code; it runs on the owner's ChatGPT plan). They are a test set only: models train on Claude Code, and these show whether they catch an agent they never saw. Collect them into their own directory with `--only '^agent_codex_'`, never into a training set.
 - **Agent-like hard negatives on purpose:** `ci_precommit_pyutils` (scripted edit, test, commit), `batch_codemod_pyutils` (regex refactor then tests), `cron_test_watch_pyutils` (tests on a timer) and `shellsim_debug_pyutils` (a person editing a file and rerunning its tests).
 - **Shortcut breakers** (the last section of the matrix): benign programs that do what, in v1, only agent sessions did, so these tokens stop giving the label away. They call LLM vendors and telemetry intakes (unauthenticated: 401/403, nothing spent), run commands in login shells (which open `.bash_profile` and `.profile` and run `locale-check`), use `timeout`, `xargs`, `env` and `npm test`, run doctests (which open `~/.pdbrc`) and tests that start subprocesses, write to `~/.local`, list `$HOME`, and ask the agent's binary for its version. What is left only in agent sessions is the agent's own identity (`claude`, Bun threads, `~/.claude*`): mask it in tokenization rather than imitate it.
 
