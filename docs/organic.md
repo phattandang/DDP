@@ -73,6 +73,11 @@ never commit organic data or anything derived from it at session level (workload
 
 ## Caveats
 
+- A process is labelled only if the recorder saw it start. bpftrace takes up to about 10 s to
+  attach, and opening the first Ubuntu terminal is what boots WSL, so that first terminal is
+  usually missed (an agent started from it is still caught). Open a second tab, or run
+  `exec bash` once, before working. After `forget`, terminals and agents that were already open
+  are no longer labelled either (their start was deleted); `pause`/`resume` keeps them.
 - Work under `/mnt/c` or `/mnt/d` gets path class `other` (`sysfiles` under the neutral mask),
   not `home_work`: collected runs worked in `~/work`. Keep projects in `~/code` for comparable data.
 - Interactive Claude Code sessions last hours with long idle waits; the gap and cap rules decide
