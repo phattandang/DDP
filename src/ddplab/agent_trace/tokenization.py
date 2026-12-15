@@ -13,6 +13,20 @@ Masks hide what a classifier should not be allowed to use, to test what it learn
             the Node.js names occur in benign sessions too, so the rename carries no label.
   launch    identity, and the steps of how commands are started are dropped from every session:
             login shell startup (profile files, the locale helpers profile.d runs) and env.
+  neutral   launch, plus everything else that names an agent's vendor or program, in agent and
+            benign sessions alike, so that a model trained on one agent can be tested on another:
+            - Codex CLI's names are renamed to Node.js names too (CODEX_NAMES);
+            - connects keep port and address class, not the host's class (llm, telemetry, pkg..);
+            - name lookups are dropped: the trace sees only glibc's getaddrinfo, so whether a
+              program's lookups show at all depends on how it was linked (Codex is static musl);
+            - every home path outside the work tree is one class, home_other (config and state
+              directories: .claude, .codex, .local, .cache, .gitconfig, the home itself);
+            - absolute paths outside the known roots join sysfiles (Bun's certificate search
+              under /System and /var/ssl, Claude Code's managed settings under /mnt/c);
+            - programs that only report the platform (getconf, lsb_release, uname) are dropped
+              with every process they start (Codex probes the OS at startup).
+            Chosen after the Codex held-out test (docs/experiment-log.md, 2026-12-14) from the
+            tokens that identified each agent, so Codex is not a clean test of this view.
 """
 
 from __future__ import annotations
@@ -36,7 +50,7 @@ _WORK_EXTS = {
     "lock", "sh", "c", "h", "rs", "go", "log", "pyc", "cfg", "ini", "html", "css",
 }  # fmt: skip
 
-MASKS = ("none", "identity", "launch")
+MASKS = ("none", "identity", "launch", "neutral")
 
 # Claude Code's names, after normalization, mapped to the Node.js name for the same role. Found in
 # data/raw/v1 (docs/experiment-log.md, 2026-12-14): "exe" is the claude binary re-executing
@@ -55,9 +69,23 @@ IDENTITY_NAMES = {
 # Its config files in the home directory, as path_class names them (before the 20-char cut).
 IDENTITY_HOME_DOTS = {".claude": ".config", ".claude.json": ".config", ".claude.json.tmp.#": ".config"}
 
+# Codex CLI's names (data/raw/v1_codex, docs/experiment-log.md 2026-12-14), renamed only by the
+# neutral mask so that identity and launch keep the tokens the logged held-out test used. Its npm
+# launcher already runs under Node.js names; the native binary, its main and tokio runtime
+# threads, and its code-mode helper process get the Node.js name for the same role.
+CODEX_NAMES = {
+    "codex": "node",
+    "codex-main": "node-mainthread",
+    "tokio-rt-worker": "libuv-worker",
+    "codex-code-mode": "node",  # comm of codex-code-mode-host, cut to 15 characters
+    "codex-code-mode-host": "node",
+}
+
 # How commands are started: helpers run by a login shell's profile scripts, and env.
 LAUNCH_PROGRAMS = frozenset({"locale-check", "locale", "env"})
 LOGIN_HOME_FILES = frozenset({".bash_profile", ".bash_login", ".profile"})
+# Programs that only report the platform; neutral drops them and what they start.
+PLATFORM_PROBES = frozenset({"getconf", "lsb_release", "uname"})
 
 
 def norm_component(name: str) -> str:
@@ -95,7 +123,11 @@ def _check_mask(mask: str) -> None:
 
 def mask_name(name: str, mask: str = "none") -> str:
     """A normalized program or thread name, with the agent's own names renamed unless mask is none."""
-    return name if mask == "none" else IDENTITY_NAMES.get(name, name)
+    if mask == "none":
+        return name
+    if mask == "neutral":
+        name = CODEX_NAMES.get(name, name)
+    return IDENTITY_NAMES.get(name, name)
 
 
 def _home_rest(path: str) -> list[str] | None:
@@ -124,6 +156,8 @@ def path_class(path: str, mask: str = "none") -> str:
         return "tmp"
     rest = _home_rest(path)
     if rest is not None:
+        if mask == "neutral" and (not rest or rest[0].startswith(".")):
+            return "home_other"
         if not rest:
             return "home"
         if rest[0].startswith("."):
@@ -134,7 +168,7 @@ def path_class(path: str, mask: str = "none") -> str:
         return "home_work:" + _ext_class(rest[-1])
     if not path.startswith("/"):
         return "rel:" + _ext_class(path)
-    return "other"
+    return "sysfiles" if mask == "neutral" else "other"
 
 
 def _exec_name(filename: str) -> str:
@@ -157,7 +191,7 @@ def event_detail(e: Event, mask: str = "none") -> str:
             return ""
         return norm_index(norm_component(e.a2))
     if e.kind == "connect":
-        return connect_detail(e.a1, e.a2)
+        return connect_detail(e.a1, "" if mask == "neutral" else e.a2)
     if e.kind == "dns":
         return host_class(e.a1)
     return ""
@@ -199,6 +233,28 @@ def drop_launch(events: list[Event]) -> list[Event]:
     return out
 
 
+def drop_probes(events: list[Event]) -> list[Event]:
+    """Drop platform probes (getconf, lsb_release, uname) and every process they start.
+
+    Unlike env, a probe does real work of its own: lsb_release is a shell script that runs
+    getopt, tr, cut and sed, so the probe's descendants go too (followed through fork events).
+    The parent's fork stays, as in drop_launch.
+    """
+    dropped: set[int] = set()
+    out = []
+    for e in events:
+        if e.kind == "exec" and _exec_name(e.a1) in PLATFORM_PROBES:
+            dropped.add(e.pid)
+        if e.pid in dropped:
+            if e.kind == "fork" and e.a1.isdigit():
+                dropped.add(int(e.a1))
+            elif e.kind == "exit":
+                dropped.discard(e.pid)
+            continue
+        out.append(e)
+    return out
+
+
 def dt_bucket(delta_ns: int) -> int:
     """Log2 buckets of the gap since the previous event: 0 for <=1us, then 1us..~8s upward."""
     if delta_ns <= 1000:
@@ -211,8 +267,10 @@ def session_streams(
 ) -> tuple[list[str], list[str], list[int]]:
     """Return (event tokens, comm tokens, dt buckets), one entry per kept event."""
     _check_mask(mask)
-    if mask == "launch":
+    if mask in ("launch", "neutral"):
         events = drop_launch(events)
+    if mask == "neutral":
+        events = [e for e in drop_probes(events) if e.kind != "dns"]
     toks, comms, dts = [], [], []
     prev = None
     for e in events:

@@ -150,6 +150,77 @@ def test_launch_mask_drops_login_startup_and_env():
     assert "locale-check" not in comms and "env" not in comms
 
 
+def _claude_like():
+    return [
+        Event(1, "exec", 10, 10, "claude", "/home/u/.local/bin/claude"),
+        Event(2, "dns", 10, 11, "bun dns 1", "api.anthropic.com"),
+        Event(3, "connect", 10, 12, "http client", "inet:160.79.104.10:443", "api.anthropic.com"),
+        Event(4, "open", 10, 10, "claude", "/home/u/.claude.json"),
+        Event(5, "open", 10, 10, "claude", "/home/u"),
+        Event(6, "open", 10, 10, "claude", "/var/ssl/certs"),
+        Event(7, "open", 10, 10, "claude", "/home/u/work/repo/main.py"),
+    ]
+
+
+def _codex_like():
+    return [
+        Event(1, "exec", 20, 20, "codex", "/home/u/.npm/lib/node_modules/@openai/codex/bin/codex"),
+        Event(2, "connect", 20, 21, "tokio-rt-worker", "inet:104.18.32.47:443"),
+        Event(3, "open", 20, 20, "codex", "/home/u/.codex/config.toml"),
+        Event(4, "open", 20, 22, "codex-main", "/home/u/.cache/codex/x"),
+        Event(5, "exec", 30, 30, "codex-code-mode", "/home/u/.npm/bin/codex-code-mode-host"),
+        Event(6, "open", 20, 20, "codex", "/home/u/work/repo/main.py"),
+    ]
+
+
+def test_neutral_mask_hides_both_agents_vendor_and_program():
+    toks, comms, dts = session_streams(_claude_like(), mask="neutral")
+    assert toks == [
+        "exec:node", "connect:https:public", "open:home_other", "open:home_other",
+        "open:sysfiles", "open:home_work:py",
+    ]  # fmt: skip
+    assert comms == ["node", "node-mainthread", "node", "node", "node", "node"]
+    assert len(dts) == len(toks)
+    toks, comms, _ = session_streams(_codex_like(), mask="neutral")
+    assert toks == [
+        "exec:node", "connect:https:public", "open:home_other", "open:home_other", "exec:node",
+        "open:home_work:py",
+    ]  # fmt: skip
+    assert comms == ["node", "libuv-worker", "node", "node-mainthread", "node", "node"]
+
+
+def test_identity_and_launch_keep_codex_names_and_vendor_classes():
+    # The logged held-out test (2026-12-14) used these tokens; neutral must not change them.
+    toks, comms, _ = session_streams(_codex_like(), mask="launch")
+    assert toks[:3] == ["exec:codex", "connect:https:public", "open:home_dot:.codex"]
+    assert comms[:2] == ["codex", "tokio-rt-worker"]
+    toks, _, _ = session_streams(_claude_like(), mask="launch")
+    assert toks[1:3] == ["dns:llm", "connect:https:llm"]
+
+
+def test_neutral_drops_platform_probes_and_what_they_start():
+    events = [
+        Event(1, "fork", 20, 20, "codex", "30", "codex"),
+        Event(2, "exec", 30, 30, "getconf", "/usr/bin/getconf"),
+        Event(3, "open", 30, 30, "getconf", "/etc/ld.so.cache"),
+        Event(4, "exit", 30, 30, "getconf"),
+        Event(5, "fork", 20, 20, "codex", "31", "codex"),
+        Event(6, "exec", 31, 31, "lsb_release", "/usr/bin/lsb_release"),
+        Event(7, "fork", 31, 31, "lsb_release", "32", "lsb_release"),
+        Event(8, "exec", 32, 32, "sed", "/usr/bin/sed"),
+        Event(9, "open", 32, 32, "sed", "/etc/lsb-release"),
+        Event(10, "exit", 32, 32, "sed"),
+        Event(11, "exit", 31, 31, "lsb_release"),
+        Event(12, "fork", 20, 20, "codex", "33", "codex"),
+        Event(13, "exec", 33, 33, "sed", "/usr/bin/sed"),  # a sed the agent runs for its task
+        Event(14, "open", 33, 33, "sed", "/home/u/work/repo/a.py"),
+    ]
+    toks, comms, _ = session_streams(events, mask="neutral")
+    assert toks == ["fork:", "fork:", "fork:", "exec:sed", "open:home_work:py"]
+    assert comms == ["node", "node", "node", "sed", "sed"]
+    assert session_streams(events, mask="launch")[0].count("exec:sed") == 2
+
+
 def test_unknown_mask_raises():
     with pytest.raises(ValueError, match="unknown mask"):
         session_streams(_agent_events(), mask="everything")
