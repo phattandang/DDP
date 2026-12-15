@@ -28,6 +28,28 @@ Newest first. One entry per run you intend to learn from. Copy the template.
   - Each test session is scored by a model that trained on neither its workload nor its task; benign test sessions are the other day's runs of held-out workloads.
 - Reported: cross-agent recall (Wilson 95%) and FPR on the held-out benign runs (group bootstrap) per direction, per-category FPR, precision at 1% prevalence; the in-distribution CV of each direction; McNemar of A against `v1_launch` on the same Codex sessions and of each direction against the process-count rule fitted on the same training runs.
 - Reading, fixed now: the view "transfers" in a direction if cross-agent recall is at least 0.8 with FPR at most 0.10 there. If a direction fails, I look at which tokens its model relied on and report them, but any view changed after that is tested only on a third agent.
+- Run: mask code at `034511a` (pushed before training). Started 17:59; the Claude Code session that owned the job ended at about 19:25 with 3 folds finished (v1 f0, f1; v1_codex f0), and the 3 folds in flight were lost. The other 7 were retrained from scratch (seeded, so equal to an uninterrupted run) 19:26-20:27, detached; scoring and rules to 20:29, every step exit 0. Seed 0, world size 1, 1 torch thread x 3 folds, laptop CPU in WSL2; per-fold config hash and dataset version in `runs/cv/{v1,v1codex}_neutral_f*/run_info.json`.
+- Result, cross-agent (186 sessions each, 30 of the other agent):
+
+  | | recall (Wilson 95%) | FPR on held-out benign (95% CI) | precision at 1% |
+  |---|---|---|---|
+  | A neutral, Claude to Codex | 22/30 = 0.73 [0.56, 0.86] | 0.064 [0.007, 0.133] | 0.104 |
+  | A launch (logged above) | 2/30 = 0.07 [0.02, 0.21] | 0.051 [0.000, 0.113] | 0.013 |
+  | A rule: process count (fit on v1) | 30/30 | 0.135 [0.042, 0.240] | 0.070 |
+  | B neutral, Codex to Claude | 29/30 = 0.97 [0.83, 0.99] | 0.096 [0.027, 0.170] | 0.092 |
+  | B rule: process count (fit on v1_codex) | 3/30 = 0.10 [0.03, 0.26] | 0.058 [0.000, 0.132] | 0.017 |
+  | B rule: event count (fit on v1_codex) | 30/30 | 0.250 [0.145, 0.370] | 0.039 |
+
+  - Per-category FPR, A: batch 0.09, ci 0.11, cron 0.00, install 0.11, shellsim 0.00; B: batch 0.12, ci 0.17, cron 0.06, install 0.11, shellsim 0.00. False positives: A batch_git_history 3, ci_npm_test_jsutils 3, install_local_tool_venv 3, ci_precommit_pyutils 1; B batch_git_history 3, ci_doctest_subprocess_pyutils 3, ci_pipeline_pyutils 3, install_npm_packages 3, cron_test_watch_pyutils 2, batch_codemod_pyutils 1.
+  - Scores of the other agent sit near the threshold: A Codex median 0.57 (0.27-0.81), B Claude median 0.75 (0.39-0.95); each agent in its own CV: Claude 0.985, Codex 0.875.
+  - The LLM-vendor rule fitted on Codex runs is degenerate (Codex never reaches a named vendor under trace v2), so it flags 92% of benign runs; ignore it in B.
+  - Out-of-vocabulary share of the other agent's event tokens: A 0.10%, B 0.00%.
+- Result, in-distribution CV: v1 neutral 30/30, FPR 0.077 [0.018, 0.161] against launch 30/30, 0.058 (McNemar 6 vs 3, p = 0.51), but PR-AUC 0.80 against 0.94 and precision at 1% 0.12 against 0.15. v1_codex neutral 29/30, FPR 0.077 [0.015, 0.146]; there the process-count rule does as well (30/30, FPR 0.051; 10 vs 5, p = 0.30).
+- Paired tests: A neutral beats launch on the same Codex sessions (24 vs 6 discordant, p = 0.0014) and ties the process-count rule (18 vs 15, p = 0.73). B neutral beats the process-count rule (32 vs 12, p = 0.0037) and the event-count rule (33 vs 10, p < 0.001).
+- Reading by the fixed rule: B transfers (0.97 at FPR 0.096, inside the 0.10 bar by 0.004, with a CI up to 0.17). A does not (0.73 < 0.8), though hiding the identity tokens took it from 2/30 to 22/30.
+- Why A fell short (exploratory, token presence, not attribution): the 8 misses are all pyutils tasks (table_dependency 3 of 3, fix_lint 2, add_truncate, cli, fix_tests 1 each) and are not smaller than the caught runs (median 123 against 106 processes). Caught runs open .js and .json files in the work tree far more often than missed ones (`open:home_work:json` caught 0.50, missed 0.12; `open:home_work:js` and `open:rel:js` 0.41 against 0). Claude Code opens `.claude/settings.json`, `.claude/settings.local.json` and `.claude/scheduled_tasks.json` inside the repository in 30 of 30 sessions: project-level agent config inside the work tree, which the view does not cover (it folds only the home directory's dot directories). The Claude-trained model most likely learned "opens JSON in the repo" as part of "agent".
+- What I distrust: the view was built knowing both agents, so neither direction is a clean test; B passes its bar by a hair; hiding identity costs ranking quality in-distribution (PR-AUC 0.94 to 0.80); one machine, 10 tasks, two days.
+- Next step: a third agent as the clean test of this view. Any v2 (for instance folding agent config inside the work tree: `.claude/`, `.codex/`, AGENTS.md) is fixed before that agent is collected and tested only on it.
 
 ### 2026-12-14 held-out agent: Codex CLI against the v1 baseline
 - Question: does the v1 baseline detect an agent it never saw doing the same tasks, and does it still flag the same benign workloads on another day? Fixed before scoring (entry below): launch mask, threshold 0.5, the CV fold models, paired tests against the rules.
