@@ -59,6 +59,7 @@ Evaluation honesty is the point of this repo.
 
 - `data/` and `runs/` are git-ignored. Never commit traces, checkpoints, tokens or `kaggle.json`.
 - Traces contain file paths, commands and hostnames. Scrub before sharing outside private storage.
+- The organic recorder (`docs/organic.md`) traces the owner's real work in Ubuntu into `/var/lib/ddp-organic`. The repo is public: report organic results in aggregate only, never session-level names. Pause it (`ddp-organic pause`) during scripted collection.
 
 ## Style
 

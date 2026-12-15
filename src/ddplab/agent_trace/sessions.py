@@ -113,8 +113,11 @@ def load_run(run_dir: str) -> Session:
     with open(os.path.join(run_dir, "meta.json"), encoding="utf-8") as f:
         meta = json.load(f)
     events = parse_trace(os.path.join(run_dir, "trace.tsv"))
-    root = resolve_root_pid(events, meta)
-    kept = extract_descendants(events, root, meta["t_start_ns"], meta["t_end_ns"])
+    if meta.get("preselected"):  # organic.py already cut out exactly this session's events
+        kept = events
+    else:
+        root = resolve_root_pid(events, meta)
+        kept = extract_descendants(events, root, meta["t_start_ns"], meta["t_end_ns"])
     marker = meta.get("root_marker")
     if marker:  # drop the collector's marker open, an artifact of collection
         kept = [e for e in kept if not (e.kind == "open" and _marker_matches(e.a1, marker))]

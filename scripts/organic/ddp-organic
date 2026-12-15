@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Control the organic recorder (docs/organic.md). The owner needs no sudo for any of these.
+#   ddp-organic status          state, current file, data so far
+#   ddp-organic pause           stop tracing until resume (takes effect within a few seconds)
+#   ddp-organic resume
+#   ddp-organic forget MINUTES  delete every file holding data from the last MINUTES minutes
+#                               (whole files: up to an hour more than asked)
+set -euo pipefail
+base=/var/lib/ddp-organic
+case "${1:-status}" in
+status)
+  python3 - "$base/status.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+print(f"state      {s['state']}" + (f"  ({s['reason']})" if s.get("reason") else ""))
+print(f"file       {s['file']}")
+print(f"this run   {s['lines']:,} lines, {s['bytes'] / 2**20:.1f} MiB, lost events {s['lost_events']}")
+print(f"all traces {s['traces_bytes'] / 2**20:.1f} MiB on disk")
+print(f"updated    {s['updated']}")
+PY
+  [ -e "$base/control/paused" ] && echo "paused by: ddp-organic pause (run 'ddp-organic resume')" || true
+  ;;
+pause)
+  touch "$base/control/paused"
+  echo "paused: tracing stops within a few seconds"
+  ;;
+resume)
+  rm -f "$base/control/paused"
+  echo "resumed: tracing restarts within a few seconds (attaching takes up to 10 s)"
+  ;;
+forget)
+  m=${2:?usage: ddp-organic forget MINUTES}
+  [[ $m =~ ^[0-9]+$ ]] || { echo "MINUTES must be a whole number" >&2; exit 2; }
+  echo "$m" > "$base/control/forget"
+  echo "deleting files with data from the last $m minutes (check: journalctl -u ddp-organic)"
+  ;;
+*)
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+  ;;
+esac

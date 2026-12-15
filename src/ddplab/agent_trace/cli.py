@@ -13,6 +13,7 @@
     agent-trace eval --config ... --ckpt runs/baseline/final.pt --split test
     agent-trace collect --label agent --category agent --workload NAME -- <cmd>   # Linux VM only
     agent-trace run-matrix --out data/raw/v1 --dry-run   # collect scripts/workloads/matrix.yaml
+    agent-trace organic-sessions --out data/raw/organic   # sessions from the organic recorder
 
 torch is imported lazily so synth/build-dataset/collect work without it.
 """
@@ -110,6 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--test-raw", default=None, help="score these runs instead (held-out folds)")
     r.add_argument("--map-group", action="append", default=[], metavar="OLD=NEW")
 
+    o = sub.add_parser("organic-sessions", help="cut the organic recorder's traces into runs")
+    o.add_argument("--traces", default="/var/lib/ddp-organic/traces")
+    o.add_argument("--out", required=True, help="e.g. data/raw/organic (private: real work)")
+    o.add_argument("--owner", default=None, help="whose sessions to keep (default: you)")
+    o.add_argument("--gap-min", type=float, default=10.0, help="idle gap that ends a segment")
+    o.add_argument("--max-min", type=float, default=60.0, help="longest segment")
+    o.add_argument("--min-events", type=int, default=50)
+
     for name in ("train", "eval"):
         t = sub.add_parser(name)
         t.add_argument("--config", required=True)
@@ -178,6 +187,18 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(f"{args.out}/{name}.json", rep)
             m = rep["at_threshold"]
             print(f"{name:12s} recall {m['recall']:.3f}  fpr {m['fpr']:.3f}")
+        return 0
+
+    if args.cmd == "organic-sessions":
+        import getpass
+        import pwd
+
+        from ddplab.agent_trace.organic import extract
+
+        pw = pwd.getpwnam(args.owner or getpass.getuser())
+        counts = extract(args.traces, args.out, pw.pw_uid, pw.pw_dir, 60 * args.gap_min,
+                         60 * args.max_min, args.min_events)  # fmt: skip
+        print(json.dumps(counts, indent=2))
         return 0
 
     from ddplab.config import load_config

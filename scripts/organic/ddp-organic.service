@@ -1,0 +1,15 @@
+[Unit]
+Description=ddp-lab organic trace recorder (docs/organic.md)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/ddp-organic/recorder.py --owner @OWNER@
+Restart=on-failure
+RestartSec=10
+# SIGTERM to the recorder only, so it can stop bpftrace with SIGINT (which flushes) itself.
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

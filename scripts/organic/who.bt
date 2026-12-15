@@ -1,0 +1,15 @@
+/*
+ * Organic recorder only: scripts/organic/install.sh appends this to scripts/ebpf/trace.bt, so
+ * the recorder traces exactly what collected runs trace, plus who started each program.
+ *
+ *   who  a1 = real user id, a2 = controlling terminal (empty when there is none)
+ *
+ * agent_trace/organic.py uses it to keep only the owner's sessions (not ddpwork's scripted runs,
+ * root or system services). It is never model input: parse.py drops kinds it does not know.
+ * Verified 2026-12-14 on WSL2 kernel 6.18 with bpftrace 0.20.2 (curtask fields through BTF).
+ */
+
+tracepoint:sched:sched_process_exec
+{
+  printf("%llu\twho\t%d\t%d\t%s\t%d\t%s\n", nsecs, pid, tid, comm, uid, curtask->signal->tty->name);
+}
