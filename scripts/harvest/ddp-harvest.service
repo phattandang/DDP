@@ -1,0 +1,20 @@
+[Unit]
+Description=ddp-lab harvester: open-source builds and tests for pretraining data (docs/harvest.md)
+After=ddp-organic.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/ddp-harvest/harvester.py --owner @OWNER@
+Restart=on-failure
+RestartSec=30
+# Background work on the owner's laptop: two CPU threads at most, lowest priority, bounded memory.
+Nice=19
+CPUQuota=200%
+IOSchedulingClass=idle
+MemoryMax=3G
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

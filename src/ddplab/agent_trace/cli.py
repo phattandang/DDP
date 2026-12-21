@@ -14,6 +14,7 @@
     agent-trace collect --label agent --category agent --workload NAME -- <cmd>   # Linux VM only
     agent-trace run-matrix --out data/raw/v1 --dry-run   # collect scripts/workloads/matrix.yaml
     agent-trace organic-sessions --out data/raw/organic   # sessions from the organic recorder
+    agent-trace harvest-sessions --out data/raw/harvest   # the harvester's pretraining sessions
 
 torch is imported lazily so synth/build-dataset/collect work without it.
 """
@@ -119,6 +120,11 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("--max-min", type=float, default=60.0, help="longest segment")
     o.add_argument("--min-events", type=int, default=50)
 
+    hv = sub.add_parser("harvest-sessions", help="cut the harvester's sessions out of the traces")
+    hv.add_argument("--traces", default="/var/lib/ddp-organic/traces")
+    hv.add_argument("--runs", default="/var/lib/ddp-harvest/runs.jsonl")
+    hv.add_argument("--out", required=True, help="e.g. data/raw/harvest")
+
     for name in ("train", "eval"):
         t = sub.add_parser(name)
         t.add_argument("--config", required=True)
@@ -187,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(f"{args.out}/{name}.json", rep)
             m = rep["at_threshold"]
             print(f"{name:12s} recall {m['recall']:.3f}  fpr {m['fpr']:.3f}")
+        return 0
+
+    if args.cmd == "harvest-sessions":
+        from ddplab.agent_trace.harvest import extract_marked
+
+        print(json.dumps(extract_marked(args.traces, args.runs, args.out), indent=2))
         return 0
 
     if args.cmd == "organic-sessions":

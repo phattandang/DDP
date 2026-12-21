@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Control the harvester (docs/harvest.md). The owner needs no sudo for any of these.
+#   ddp-harvest status    what it is doing, sessions so far
+#   ddp-harvest pause     stop after the current session (at most 10 minutes)
+#   ddp-harvest resume
+set -euo pipefail
+base=/var/lib/ddp-harvest
+case "${1:-status}" in
+status)
+  python3 - "$base" <<'PY'
+import json, sys
+base = sys.argv[1]
+s = json.load(open(f"{base}/status.json"))
+print(f"state     {s.get('state')}" + (f"  ({s['reason']})" if s.get("reason") else ""))
+if s.get("state") == "running":
+    print(f"now       {s.get('task')} on {s.get('repo')}")
+try:
+    st = json.load(open(f"{base}/state.json"))
+    print(f"progress  round {st['round']}, repository {st['index']}, {st.get('sessions', 0)} sessions")
+except OSError:
+    pass
+print(f"updated   {s.get('updated')}")
+PY
+  ;;
+pause)
+  touch "$base/control/paused"
+  echo "paused: stops after the current session"
+  ;;
+resume)
+  rm -f "$base/control/paused"
+  echo "resumed"
+  ;;
+*)
+  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+  ;;
+esac

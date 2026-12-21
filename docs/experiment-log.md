@@ -18,6 +18,24 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-21 harvester for unlabelled pretraining sessions
+- Question: can the next-event model get pretraining data that is not 372 sessions from one laptop's 62 hand-written workloads? A model pretrained only on those would learn this machine's habits, not the shape of system activity.
+- Built (`docs/harvest.md`):
+  - A root service runs open-source repositories' own setup, test, build and lint steps, plus browsing of the checkout. It covers 360 repositories in Python, JS/TS, Go, Rust and C, sampled from GitHub in two star tiers.
+  - Workloads run as a sandbox user with no sudo, no `/mnt`, no other homes and no interop. Each session is capped at 10 minutes, and the service at 2 CPUs and 3 GiB.
+  - The organic recorder traces it. `agent-trace harvest-sessions` cuts sessions out by root marker and time window.
+  - A Windows logon task keeps Ubuntu up during the day.
+- Checks:
+  - Unit test on a synthetic trace: two back-to-back sessions, unrelated activity in the window, and a session with no marker (148 tests pass).
+  - Live: the sandbox user is denied every directory it should not read.
+  - The first 6 live sessions extracted with the launcher removed. They start at the workload's bash, with install/ci categories and repository groups. No lost events.
+  - Found live: Ubuntu's Rust 1.75 fails on edition-2024 crates within seconds. Fixed with rustup stable in the sandbox, and Go fetches its own toolchain.
+- How it will be used:
+  - For pretraining (`task.mode: pretrain`) only, never as a benign test set.
+  - Pretraining splits are by repository. No v1 or v1_codex test workload can appear in harvest data; the repository list contains none of them.
+  - A second source for variety from other machines and users: public Linux provenance traces (DARPA TC), converted to the same event schema, pending a sample check.
+- Next: a day of harvest; then measure sessions per hour, size, lost events and failure rates per language. Then the public-data converter.
+
 ### 2026-12-14 organic recorder built; one-day pilot started
 - Question: can the owner's real work in Ubuntu be recorded and labelled cheaply and safely enough to become the next test set (and later training data)?
 - Decision (owner): the clean test that the leave-one-agent-out entry asked for will be the owner's real Claude Code work in Ubuntu, not a third agent. What it can show: (a) whether models trained on 30-second scripted runs hold up on real, interactive sessions (hours long, idle waits, subagents, other repos); (b) agent transfer only through the Codex-trained neutral models (`v1codex_neutral_f*`), which never trained on any Claude session, though the view was built knowing Claude's scripted fingerprints; (c) false alarms on real hand-typed terminal work, a negative class the scripted data lacks. What it cannot show: transfer to an agent nobody has looked at. The Claude-trained models will meet the same Claude fingerprints (`.claude/*.json` in the repo) they learned, so their recall there says little.
