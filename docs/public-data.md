@@ -1,0 +1,72 @@
+# Public traces: a second pretraining source
+
+The harvester (`docs/harvest.md`) adds variety in *what runs*. It still runs on one laptop, as
+one user, in one year. Public Linux provenance traces add other machines, users and setups, so
+a pretrained model cannot lean on this laptop's habits. Like harvest sessions, converted public
+sessions are **unlabelled pretraining data** and never a test set.
+
+## DARPA Transparent Computing, Engagement 3 (2018)
+
+- Released in the public domain by DARPA. Hosted on Google Drive by Five Directions (the
+  `data/theia` and `data/trace` folders of the TC E3 share).
+- Format: CDM 18 records, one JSON object per line, in `.json.tar.gz`. The `.bin.tar.gz` files
+  hold the same records in Avro.
+- The Linux performers are THEIA and TRACE. CADETS is FreeBSD, ClearScope is Android and
+  FiveDirections is Windows; none of those three is used.
+- The engagement includes red-team attack activity, listed in the `ground truth` folder. For
+  pretraining it stays in, as unlabelled data. It must never be used as benign test data.
+
+| File (JSON) | Size |
+|---|---|
+| `ta1-theia-e3-official-5m` | 28.5 MB (sample used to build the converter) |
+| `ta1-theia-e3-official-3` | 38 MB |
+| `ta1-theia-e3-official-1r` | 1.17 GB |
+| `ta1-theia-e3-official-6r` | 1.55 GB |
+| `ta1-trace-e3-official-1` | 1.28 GB |
+| `ta1-trace-e3-official` | 37 GB |
+
+## Conversion
+
+```bash
+agent-trace tc-sessions --source theia5m \
+  --input data/public/darpa_tc_e3/ta1-theia-e3-official-5m/ta1-theia-e3-official-5m.json.tar.gz \
+  --out data/raw/public/theia5m
+```
+
+`src/ddplab/agent_trace/public_tc.py` keeps what our tracer also records, in its conventions:
+
+| CDM event | Ours | Fields |
+|---|---|---|
+| `EVENT_CLONE` | fork | a1 child pid, a2 parent comm |
+| `EVENT_EXECUTE` | exec | a1 executed path; comm becomes its basename |
+| `EVENT_OPEN` | open | a1 path |
+| `EVENT_CONNECT` | connect | a1 `inet:ADDR:PORT` / `inet6:[ADDR]:PORT` |
+
+Reads, writes, mmaps and socket messages are dropped. The converter cuts sessions like the
+organic recorder does:
+- a process tree, cut below init and the login and scheduling daemons, so each ssh login is its
+  own tree;
+- split at 10-minute idle gaps and capped at 60 minutes;
+- at least 50 events.
+
+`workload` is `tc_<source>_<root program>`, for group splits.
+
+Known differences from our traces, kept and documented:
+- **No exits and no name lookups.** CDM has neither. A model can tell the source from this. Keep
+  it in mind when reading anything a model learned across sources.
+- **Successful opens only.** Our tracer records every `openat` attempt, including failed lookups
+  along search paths.
+- **Old userland.** Ubuntu 12-14-era programs (ConsoleKit, upstart scripts, postgres 9.1).
+
+Sample check, THEIA `-5m`:
+- 218K kept events from 916K CDM events, giving 257 sessions (212 ssh logins, plus postgres, bash,
+  dash and dhclient trees). 195 trees were too small.
+- No event referenced an undeclared process.
+- Library opens (`.so`, `ld.so.cache`) are present, in the same shape as our traces.
+- Converting took 113 s and 36 MB of memory. It streams, so the GB-sized files need time, not
+  memory: roughly 1.5 to 2 hours per GB compressed.
+
+## Other candidates
+
+- **LID-DS 2021** (Leipzig): sysdig syscall traces of containerised services, with arguments,
+  GPL. The download is on Proton Drive and needs a browser. A sysdig converter would be needed.

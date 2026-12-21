@@ -15,6 +15,7 @@
     agent-trace run-matrix --out data/raw/v1 --dry-run   # collect scripts/workloads/matrix.yaml
     agent-trace organic-sessions --out data/raw/organic   # sessions from the organic recorder
     agent-trace harvest-sessions --out data/raw/harvest   # the harvester's pretraining sessions
+    agent-trace tc-sessions --input X.json.tar.gz --out data/raw/public/X --source X   # DARPA TC
 
 torch is imported lazily so synth/build-dataset/collect work without it.
 """
@@ -125,6 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     hv.add_argument("--runs", default="/var/lib/ddp-harvest/runs.jsonl")
     hv.add_argument("--out", required=True, help="e.g. data/raw/harvest")
 
+    tc = sub.add_parser("tc-sessions", help="convert DARPA TC (CDM JSON) Linux traces")
+    tc.add_argument("--input", required=True, help=".json.tar.gz or .json from TC Engagement 3")
+    tc.add_argument("--out", required=True, help="e.g. data/raw/public/theia_5m")
+    tc.add_argument("--source", required=True, help="short name used in run ids, e.g. theia5m")
+    tc.add_argument("--gap-min", type=float, default=10.0)
+    tc.add_argument("--max-min", type=float, default=60.0)
+    tc.add_argument("--min-events", type=int, default=50)
+
     for name in ("train", "eval"):
         t = sub.add_parser(name)
         t.add_argument("--config", required=True)
@@ -199,6 +208,14 @@ def main(argv: list[str] | None = None) -> int:
         from ddplab.agent_trace.harvest import extract_marked
 
         print(json.dumps(extract_marked(args.traces, args.runs, args.out), indent=2))
+        return 0
+
+    if args.cmd == "tc-sessions":
+        from ddplab.agent_trace.public_tc import convert
+
+        counts = convert(args.input, args.out, args.source, args.gap_min * 60,
+                         args.max_min * 60, args.min_events)  # fmt: skip
+        print(json.dumps(counts, indent=2))
         return 0
 
     if args.cmd == "organic-sessions":

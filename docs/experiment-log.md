@@ -33,8 +33,14 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - How it will be used:
   - For pretraining (`task.mode: pretrain`) only, never as a benign test set.
   - Pretraining splits are by repository. No v1 or v1_codex test workload can appear in harvest data; the repository list contains none of them.
-  - A second source for variety from other machines and users: public Linux provenance traces (DARPA TC), converted to the same event schema, pending a sample check.
-- Next: a day of harvest; then measure sessions per hour, size, lost events and failure rates per language. Then the public-data converter.
+  - A second source for variety from other machines and users: public Linux provenance traces (DARPA TC E3, public domain), converted to the same event schema by `agent-trace tc-sessions` (`docs/public-data.md`).
+- Public-data sample check, THEIA `-5m` (28.5 MB):
+  - Result: 257 sessions, 216K events. No undeclared processes. Library opens are present in the same shape as ours.
+  - Known source differences, kept: no exits, no name lookups, successful opens only.
+  - Red-team activity is in the engagement: unlabelled data only, never benign test data.
+- Next:
+  - A day of harvest; then measure sessions per hour, size, lost events and failure rates per language.
+  - Owner's decision on the larger public files: THEIA `-1r`, `-6r` and TRACE `-1` are about 4 GB; TRACE `official` is 37 GB.
 
 ### 2026-12-14 organic recorder built; one-day pilot started
 - Question: can the owner's real work in Ubuntu be recorded and labelled cheaply and safely enough to become the next test set (and later training data)?
