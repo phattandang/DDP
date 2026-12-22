@@ -224,12 +224,15 @@ class Harvester:
         self._untraced("mkdir -p work", self.home)
         caches = (".cache", ".npm", "go", ".cargo/registry")
         # measured as the sandbox user: root never walks a tree its workloads could fill with links
-        r = self._untraced(f"du -sbc {' '.join(caches)} 2>/dev/null | tail -1", self.home, 120)
-        size = int(r.stdout.split()[0]) if r.stdout.strip() else 0
+        try:
+            r = self._untraced(f"du -sbc {' '.join(caches)} 2>/dev/null | tail -1", self.home, 600)
+            size = int(r.stdout.split()[0]) if r.stdout.strip() else 0
+        except subprocess.TimeoutExpired:
+            size = CACHE_CAP_BYTES + 1  # too many files to even count: start over
         if size > CACHE_CAP_BYTES:
             log(f"package caches at {size >> 20} MiB: clearing")
             self._untraced(f"chmod -R u+w {caches[2]} 2>/dev/null; rm -rf {' '.join(caches)}",
-                           self.home, 600)  # fmt: skip
+                           self.home, 3600)  # fmt: skip
         return work
 
     # main loop -----------------------------------------------------------------------------
