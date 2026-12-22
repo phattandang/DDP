@@ -1,7 +1,7 @@
 import gzip
 import json
 
-from ddplab.agent_trace.organic import extract
+from ddplab.agent_trace.organic import _open_text, extract
 from ddplab.agent_trace.parse import format_event
 from ddplab.agent_trace.schema import Event
 from ddplab.agent_trace.sessions import find_runs, load_run
@@ -113,3 +113,10 @@ def test_min_events_drops_tiny_segments(tmp_path):
     traces, out = _write_traces(tmp_path), tmp_path / "organic"
     counts = extract(str(traces), str(out), 1000, HOME, gap_s=60, min_events=4, current_boot="x")
     assert counts["agent"] == 1 and counts["shell"] == 1 and counts["dropped_small"] == 2
+
+
+def test_open_text_follows_a_file_compressed_after_listing(tmp_path):
+    with gzip.open(tmp_path / "t.tsv.gz", "wt", encoding="utf-8") as f:
+        f.write("row\n")
+    with _open_text(tmp_path / "t.tsv") as f:
+        assert f.read() == "row\n"

@@ -80,9 +80,12 @@ class _Segment:
 
 
 def _open_text(path: Path):
-    if path.suffix == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
-    return open(path, encoding="utf-8", errors="replace")
+    if path.suffix != ".gz":
+        try:
+            return open(path, encoding="utf-8", errors="replace")
+        except FileNotFoundError:  # the recorder rotated and compressed it since it was listed
+            path = path.with_name(path.name + ".gz")
+    return gzip.open(path, "rt", encoding="utf-8", errors="replace")
 
 
 def _read_header(path: Path) -> TraceFile | None:
