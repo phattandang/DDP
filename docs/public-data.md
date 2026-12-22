@@ -25,6 +25,19 @@ sessions are **unlabelled pretraining data** and never a test set.
 | `ta1-trace-e3-official-1` | 1.28 GB |
 | `ta1-trace-e3-official` | 37 GB |
 
+## Download
+
+```bash
+setsid nohup bash scripts/public/fetch_tc.sh >> data/public/darpa_tc_e3/pipeline.log 2>&1 < /dev/null &
+```
+
+The script downloads THEIA `-3`, `-1r`, `-6r` and TRACE `-1` into `data/public/darpa_tc_e3`,
+and converts each file into `data/raw/public/<source>` once it is complete. Popular Drive files
+hit Google's download quota and get a "Quota exceeded" page. The script respects that: it
+makes ordinary whole-file requests, resumes partial files, and retries refused files every
+hour. Google says the quota can take up to 24 hours to clear. A signed-in browser download, or
+"Add to My Drive", is the manual alternative.
+
 ## Conversion
 
 ```bash
