@@ -41,6 +41,14 @@ convert() {  # source name
     || log "$name: convert FAILED, see convert.err"
 }
 
+start_next() {  # two conversions at a time, in the background
+  while [ ${#queue[@]} -gt 0 ] && [ "$(jobs -rp | wc -l)" -lt 2 ]; do
+    local s n
+    read -r s n <<< "${queue[0]}"; queue=("${queue[@]:1}")
+    convert "$s" "$n" &
+  done
+}
+
 log "pipeline start (round-robin)"
 mkdir -p "$out"
 # A shutdown leaves markers and a half-fetched piece behind: requeue, and keep what arrived
@@ -52,7 +60,7 @@ for c in "$base"/*/.chunk; do
   [ "$(stat -c %s "$c")" -gt 1048576 ] && cat "$c" >> "$d/${d##*/}.json.tar.gz"
   rm -f "$c"
 done
-conv=""; queue=()
+queue=()
 idle=0
 while :; do
   left=0; gotany=0
@@ -73,22 +81,21 @@ while :; do
       log "$name: $((now >> 20)) / $((size >> 20)) MiB"
     fi
   done
-  # one conversion at a time, in the background
-  if [ ${#queue[@]} -gt 0 ] && { [ -z "$conv" ] || ! kill -0 "$conv" 2>/dev/null; }; then
-    read -r s n <<< "${queue[0]}"; queue=("${queue[@]:1}")
-    convert "$s" "$n" & conv=$!
-  fi
+  start_next
   if [ "$left" -eq 0 ] && [ ${#queue[@]} -eq 0 ]; then break; fi
   if [ "$left" -eq 0 ]; then
     sleep 60  # only conversions left
   elif [ "$gotany" -eq 0 ]; then
     idle=$((idle + 1))
     log "all $left unfinished files refused (quota); retry in 1 h, pass $idle"
-    sleep 3600
+    for _ in $(seq 60); do  # an hour, but keep the queued conversions going meanwhile
+      sleep 60
+      start_next
+    done
   else
     idle=0
   fi
 done
-[ -n "$conv" ] && wait "$conv"
+wait
 rm -f "$base"/*/.queued
 log "pipeline done"

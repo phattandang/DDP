@@ -65,3 +65,54 @@ def test_convert_maps_cdm_to_our_events_and_cuts_trees(tmp_path):
     assert tree.workload == "tc_t_bash" and tree.label == "benign"
     assert by_first[4 * S].workload == "tc_t_sshd"
     assert len(by_first[2000 * S].events) == 1
+
+
+def _trace_subject(uuid, pid, parent, name, kind="SUBJECT_PROCESS", cmd=None):
+    return _rec("Subject", {"uuid": uuid, "type": kind, "cid": pid,
+                            "parentSubject": {NS + "UUID": parent} if parent else None,
+                            "cmdLine": {"string": cmd} if cmd else None,
+                            "properties": {"map": {"name": name}}})  # fmt: skip
+
+
+def _with_path(line, path):
+    rec = json.loads(line)
+    rec["datum"][NS + "Event"]["predicateObjectPath"] = {"string": path}
+    return json.dumps(rec) + "\n"
+
+
+def test_convert_follows_traces_units_and_new_subject_per_exec(tmp_path):
+    lines = [
+        _trace_subject("init", 1, None, "init"),
+        _trace_subject("cron", 50, "init", "cron"),
+        _trace_subject("job", 60, "cron", "cron"),
+        _trace_subject("sh", 60, "cron", "00-header", cmd="/bin/sh /etc/00-header"),
+        _trace_subject("unit", 60, "sh", "00-header", kind="SUBJECT_UNIT"),
+        _trace_subject("kid", 61, "sh", "00-header"),
+        _trace_subject("uname", 61, "sh", "uname", cmd="uname -r"),
+        _with_path(_event("EVENT_OPEN", "job", "x", 1.0), "/etc/crontab"),
+        _with_path(_event("EVENT_LOADLIBRARY", "sh", "x", 2.0), "/lib64/ld-linux-x86-64.so.2"),
+        _with_path(_event("EVENT_LOADLIBRARY", "sh", "x", 2.0), "/bin/sh"),
+        _event("EVENT_EXECUTE", "job", "sh", 2.0),
+        _event("EVENT_FORK", "unit", "kid", 3.0),
+        _with_path(_event("EVENT_LOADLIBRARY", "uname", "x", 4.0), "/lib64/ld-linux-x86-64.so.2"),
+        _with_path(_event("EVENT_LOADLIBRARY", "uname", "x", 4.0), "/bin/uname"),
+        _event("EVENT_EXECUTE", "kid", "uname", 4.0),
+        _with_path(_event("EVENT_CREATE_OBJECT", "uname", "x", 4.5), "/tmp/new"),
+        _with_path(_event("EVENT_CONNECT", "unit", "x", 5.0), "/dev/log"),
+        _event("EVENT_EXIT", "uname", "uname", 6.0),
+    ]
+    src = tmp_path / "x.json"
+    src.write_text("".join(lines))
+    counts = convert(str(src), str(tmp_path / "out"), "t", min_events=1)
+    assert counts == {"events": 7, "written": 1, "too_small": 0, "unknown_subject": 0}
+    s = load_run(find_runs(str(tmp_path / "out"))[0])
+    assert [(e.kind, e.pid, e.comm, e.a1) for e in s.events] == [
+        ("open", 60, "cron", "/etc/crontab"),
+        ("exec", 60, "00-header", "/bin/sh"),
+        ("fork", 60, "00-header", "61"),
+        ("exec", 61, "uname", "/bin/uname"),
+        ("open", 61, "uname", "/tmp/new"),
+        ("connect", 60, "00-header", "unix:/dev/log"),
+        ("exit", 61, "uname", ""),
+    ]
+    assert s.workload == "tc_t_cron"

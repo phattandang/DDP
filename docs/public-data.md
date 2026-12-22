@@ -52,10 +52,11 @@ agent-trace tc-sessions --source theia5m \
 
 | CDM event | Ours | Fields |
 |---|---|---|
-| `EVENT_CLONE` | fork | a1 child pid, a2 parent comm |
+| `EVENT_CLONE`, `EVENT_FORK` | fork | a1 child pid, a2 parent comm |
 | `EVENT_EXECUTE` | exec | a1 executed path; comm becomes its basename |
-| `EVENT_OPEN` | open | a1 path |
-| `EVENT_CONNECT` | connect | a1 `inet:ADDR:PORT` / `inet6:[ADDR]:PORT` |
+| `EVENT_OPEN`, `EVENT_CREATE_OBJECT` | open | a1 path |
+| `EVENT_CONNECT` | connect | a1 `inet:ADDR:PORT` / `inet6:[ADDR]:PORT` / `unix:PATH` |
+| `EVENT_EXIT` (TRACE only) | exit | |
 
 Reads, writes, mmaps and socket messages are dropped. The converter cuts sessions like the
 organic recorder does:
@@ -66,8 +67,12 @@ organic recorder does:
 
 `workload` is `tc_<source>_<root program>`, for group splits.
 
+TRACE splits a process into units, whose events go to the process above them. An exec there
+makes a new Subject with the same pid, and the executed path comes from the
+`EVENT_LOADLIBRARY` records just before it.
+
 Known differences from our traces, kept and documented:
-- **No exits and no name lookups.** CDM has neither. A model can tell the source from this. Keep
+- **No name lookups, and no exits in THEIA.** TRACE has exits. A model can tell the source from this. Keep
   it in mind when reading anything a model learned across sources.
 - **Successful opens only.** Our tracer records every `openat` attempt, including failed lookups
   along search paths.
@@ -78,8 +83,11 @@ Sample check, THEIA `-5m`:
   dash and dhclient trees). 195 trees were too small.
 - No event referenced an undeclared process.
 - Library opens (`.so`, `ld.so.cache`) are present, in the same shape as our traces.
-- Converting took 113 s and 36 MB of memory. It streams, so the GB-sized files need time, not
-  memory: roughly 1.5 to 2 hours per GB compressed.
+- Converting took 43 s and 36 MB of memory, next to other work. It streams, and skips the lines
+  it does not need before parsing them.
+
+Sample check, first 1M records of TRACE `-1` (an XFCE desktop): 15 sessions, 18K events, no
+undeclared process, and an absolute path for all 228 execs.
 
 ## Other candidates
 

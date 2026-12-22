@@ -38,9 +38,13 @@ Newest first. One entry per run you intend to learn from. Copy the template.
   - Result: 257 sessions, 216K events. No undeclared processes. Library opens are present in the same shape as ours.
   - Known source differences, kept: no exits, no name lookups, successful opens only.
   - Red-team activity is in the engagement: unlabelled data only, never benign test data.
+- Update 2026-12-22:
+  - Drive's quota blocked every scripted download, so the owner downloaded THEIA `-3`, `-1r`, `-6r` and TRACE `-1` by hand (sizes match). Conversion runs as a service.
+  - TRACE needed converter support for units and for its new Subject per exec, found by checking the format first. The THEIA samples convert to identical output before and after that change.
+  - Harvest so far: 782 sessions, 215 repositories, 12.0M events, no lost events. 96% of the events are opens.
 - Next:
   - A day of harvest; then measure sessions per hour, size, lost events and failure rates per language.
-  - Owner's decision on the larger public files: THEIA `-1r`, `-6r` and TRACE `-1` are about 4 GB; TRACE `official` is 37 GB.
+  - Check the converted public sessions, then build the pretraining set. TRACE `official` (37 GB) is left out.
 
 ### 2026-12-14 organic recorder built; one-day pilot started
 - Question: can the owner's real work in Ubuntu be recorded and labelled cheaply and safely enough to become the next test set (and later training data)?
