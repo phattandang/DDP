@@ -39,7 +39,7 @@ MARKER_DIR = "/ddp-lab-root-marker"  # as agent_trace/sessions.py: never exists,
 ORGANIC_STATUS = Path("/var/lib/ddp-organic/status.json")
 ORGANIC_PAUSED = Path("/var/lib/ddp-organic/control/paused")
 SESSION_TIMEOUT_S = 600
-CACHE_CAP_BYTES = 8 * 2**30
+CACHE_CLEAR_EVERY = 50  # repositories
 
 QUIET = ">/dev/null 2>&1"
 SETUP = {
@@ -217,20 +217,17 @@ class Harvester:
         if self.current is not None:
             self._end(self.current)
 
-    def _reset_work(self) -> Path:
+    def _reset_work(self, index: int) -> Path:
         work = self.home / "work"
         self._kill_leftovers()
         shutil.rmtree(work, ignore_errors=True)
         self._untraced("mkdir -p work", self.home)
         caches = (".cache", ".npm", "go", ".cargo/registry")
-        # measured as the sandbox user: root never walks a tree its workloads could fill with links
-        try:
-            r = self._untraced(f"du -sbc {' '.join(caches)} 2>/dev/null | tail -1", self.home, 600)
-            size = int(r.stdout.split()[0]) if r.stdout.strip() else 0
-        except subprocess.TimeoutExpired:
-            size = CACHE_CAP_BYTES + 1  # too many files to even count: start over
-        if size > CACHE_CAP_BYTES:
-            log(f"package caches at {size >> 20} MiB: clearing")
+        # Removed as the sandbox user: root never walks a tree its workloads could fill with links.
+        # Cleared on a schedule, not by size: walking a cache of many small files at idle disk
+        # priority takes many minutes.
+        if index % CACHE_CLEAR_EVERY == 0:
+            log("clearing package caches")
             self._untraced(f"chmod -R u+w {caches[2]} 2>/dev/null; rm -rf {' '.join(caches)}",
                            self.home, 3600)  # fmt: skip
         return work
@@ -247,7 +244,7 @@ class Harvester:
                 st = {**st, "round": st["round"] + 1, "index": 0}
                 continue
             lang, repo, tasks = items[st["index"]]
-            work = self._reset_work()
+            work = self._reset_work(st["index"])
             commit = None
             for task in tasks:
                 if not self._wait_until_clear():

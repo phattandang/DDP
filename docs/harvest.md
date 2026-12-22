@@ -29,7 +29,7 @@ Each repository gets one plan entry:
 3. Half the time, an **explore** session: git log, find, grep, wc, head over the checkout.
 
 Sessions time out after 10 minutes. A failed clone skips the repository. The checkout is wiped
-before the next repository starts. Package caches persist up to 8 GiB, so later installs look
+before the next repository starts. Package caches are cleared every 50 repositories and persist in between, so later installs look
 like a warm developer machine, not a fresh CI box. The order is seeded per round. After all 360
 repositories, a new round starts with a new order and new task picks.
 
