@@ -28,8 +28,10 @@ sessions are **unlabelled pretraining data** and never a test set.
 ## Download
 
 ```bash
-setsid nohup bash scripts/public/fetch_tc.sh >> data/public/darpa_tc_e3/pipeline.log 2>&1 < /dev/null &
+wsl -d Ubuntu-24.04 -u root -- bash /mnt/d/DDP/DDP/scripts/public/install_fetch.sh OWNER
 ```
+
+This installs `ddp-tc-fetch`, which resumes after reboots and exits when everything is converted.
 
 The script downloads THEIA `-3`, `-1r`, `-6r` and TRACE `-1` into `data/public/darpa_tc_e3`,
 and converts each file into `data/raw/public/<source>` once it is complete. Popular Drive files

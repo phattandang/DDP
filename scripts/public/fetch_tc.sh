@@ -43,6 +43,15 @@ convert() {  # source name
 
 log "pipeline start (round-robin)"
 mkdir -p "$out"
+# A shutdown leaves markers and a half-fetched piece behind: requeue, and keep what arrived
+# (a quota page is about 2 KB, so anything over 1 MiB is file data).
+rm -f "$base"/*/.queued
+for c in "$base"/*/.chunk; do
+  [ -f "$c" ] || continue
+  d=${c%/.chunk}
+  [ "$(stat -c %s "$c")" -gt 1048576 ] && cat "$c" >> "$d/${d##*/}.json.tar.gz"
+  rm -f "$c"
+done
 conv=""; queue=()
 idle=0
 while :; do
