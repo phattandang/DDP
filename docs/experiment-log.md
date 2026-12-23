@@ -27,7 +27,9 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Found: with the pretraining vocabulary alone, 10-43% of the process names in `v1` were unknown (`pytest`, `curl`, `seq`, `timeout`), more in benign sessions than in agent ones. `--vocab-from` now appends the labelled train split's own tokens. In fold 0 of `v1` and `v1_codex`, unknown process names are then 0 for agents and at most 1.3% for benign categories, except install (9.6% and 6.2%).
 - Plumbing check, laptop CPU, 99 steps of 16 windows: next-event loss on 200 validation windows 5.72 to 1.66. The bigram has 1.26 on the harvest part and 0.78 on THEIA, so this short run does not beat it.
 - Limits: only a few public programs validate, so the public validation losses rest on few windows. Read the harvest one first.
-- Next: final build when the harvester has passed over all 360 repositories; pretrain (Kaggle, after asking); then `v1` and `v1_codex` folds from the pretrained weights against the same datasets from scratch, paired test.
+- Final build after the harvester's first pass over the 360 repositories: `db378a834a67`, 4,645 sessions (1,279 harvest), 14,849 windows (7.3M events), 13,414 train and 1,435 val (1,369 harvest, 64 THEIA, 2 TRACE). No group or window in both splits. Bigram loss to beat: 1.336 harvest, 1.113 THEIA. Uploaded to Kaggle as a private dataset (approved by the owner).
+- GPU smoke test, two attempts on 2026-12-22: Kaggle accepted the T4 and internet settings but gave a CPU machine with no network. Most likely the account is not phone-verified. No GPU quota used; the GPU path is still not verified.
+- Next: smoke test, then pretrain on Kaggle (approved); then `v1` and `v1_codex` folds from the pretrained weights against the same datasets from scratch, paired test.
 
 ### 2026-12-21 harvester for unlabelled pretraining sessions
 - Question: can the next-event model get pretraining data that is not 372 sessions from one laptop's 62 hand-written workloads? A model pretrained only on those would learn this machine's habits, not the shape of system activity.

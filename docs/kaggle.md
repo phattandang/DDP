@@ -30,7 +30,8 @@ Open `notebooks/kaggle_train.ipynb` in Kaggle, set Accelerator to GPU T4 x2, att
 `scripts/kaggle/push_kernel.py` starts the same training as a private script run on 2x T4, with no
 notebook to keep open. Sign in once with `kaggle auth login` (CLI 2.x, opens a browser). The run
 checks out the pushed HEAD, and stops at once if it does not get two GPUs or the expected
-dataset version. `--timeout` bounds the quota it can spend.
+dataset version. `--timeout` bounds the quota it can spend. An account without phone verification
+gets a CPU machine with no internet, and no error at push time.
 
 ```bash
 python scripts/kaggle/push_kernel.py --owner NAME --name gpu-smoke \

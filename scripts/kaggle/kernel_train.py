@@ -8,8 +8,10 @@ import gzip
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 JOB = {}  # push_kernel.py replaces this line
@@ -43,19 +45,31 @@ def find_dataset() -> Path:
     return out
 
 
-def main():
-    repo = TMP / "repo"
-    sh("git", "clone", "-q", JOB["repo"], repo)
-    sh("git", "checkout", "-q", JOB["commit"], cwd=repo)
-    env = {**os.environ, "PYTHONPATH": str(repo / "src")}
-    cli = ("-m", "ddplab.agent_trace.cli")
+def wait_for_network(host: str = "github.com", tries: int = 6) -> None:
+    for i in range(tries):
+        try:
+            socket.getaddrinfo(host, 443)
+            return
+        except OSError as e:
+            print(f"cannot resolve {host} (try {i + 1}/{tries}): {e}", flush=True)
+            time.sleep(10)
+    raise SystemExit("no internet: is the Kaggle account phone-verified?")
 
+
+def main():
     import torch
 
     gpus = torch.cuda.device_count()
     print("torch", torch.__version__, "| gpus", [torch.cuda.get_device_name(i) for i in range(gpus)])
     if gpus != JOB["gpus"]:
         raise SystemExit(f"expected {JOB['gpus']} GPUs, got {gpus}: stopping before using quota")
+
+    wait_for_network()
+    repo = TMP / "repo"
+    sh("git", "clone", "-q", JOB["repo"], repo)
+    sh("git", "checkout", "-q", JOB["commit"], cwd=repo)
+    env = {**os.environ, "PYTHONPATH": str(repo / "src")}
+    cli = ("-m", "ddplab.agent_trace.cli")
 
     if JOB["dataset"]:
         data = find_dataset()
