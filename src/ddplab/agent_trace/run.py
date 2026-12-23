@@ -11,8 +11,8 @@ from torch.utils.data import Subset
 
 from ddplab import dist as D
 from ddplab.agent_trace.dataset import SessionDataset, collate
-from ddplab.agent_trace.evaluate import evaluate_classifier
-from ddplab.agent_trace.model import TraceModel, make_step_fn
+from ddplab.agent_trace.evaluate import evaluate_classifier, next_event_loss
+from ddplab.agent_trace.model import TraceModel, load_pretrained, make_step_fn
 from ddplab.agent_trace.prepare import load_processed
 from ddplab.config import config_hash
 from ddplab.trainer import TrainConfig, Trainer
@@ -41,7 +41,7 @@ def train(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     mode = task.get("mode", "classify")
     model = build_model(cfg, data)
     if task.get("init_from"):
-        model.load_state_dict(torch.load(task["init_from"], map_location="cpu")["model"])
+        load_pretrained(model, torch.load(task["init_from"], map_location="cpu")["model"])
 
     class_weights = None
     if mode == "classify" and task.get("balance_classes", True):
@@ -54,8 +54,11 @@ def train(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     agg = cfg.get("eval", {}).get("agg", "mean")
 
     def on_epoch_end(epoch: int, model: torch.nn.Module) -> dict[str, Any] | None:
-        if mode != "classify" or not splits["val"]:
+        if not splits["val"]:
             return None
+        if mode == "pretrain":
+            loss = next_event_loss(model, items, splits["val"], info, eval_bs)
+            return None if loss is None else {f"val_loss_{k}": v for k, v in loss.items()}
         rep = evaluate_classifier(model, items, splits["val"], info, eval_bs, agg, n_boot=0)
         if rep is None:
             return None

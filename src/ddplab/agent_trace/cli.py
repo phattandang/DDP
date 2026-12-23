@@ -8,6 +8,9 @@
     agent-trace rules --raw data/raw/v1 --out runs/rules                  # one-feature baselines
     agent-trace heldout-dataset --raw data/raw/v1_codex --source data/processed/cv/x_f0 \
         --out data/processed/cv/x_codex_f0 --map-group agent_codex_=agent_claude_   # new runs
+    agent-trace build-pretrain --raw data/raw/harvest data/raw/public/* --mask neutral \
+        --out data/processed/pretrain_neutral   # unlabelled sessions, for task.mode pretrain
+    agent-trace build-dataset ... --vocab-from data/processed/pretrain_neutral   # to fine-tune
     agent-trace train --config configs/agent_trace/baseline.yaml
     torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config ...   # DDP
     agent-trace eval --config ... --ckpt runs/baseline/final.pt --split test
@@ -87,6 +90,20 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--n-folds", type=int, default=0, help="group k-fold instead of one split")
     b.add_argument("--fold", type=int, default=0, help="with --n-folds: the fold to test on")
     b.add_argument("--permute-seed", type=int, default=None, help="shuffle labels (control)")
+    b.add_argument("--vocab-from", default=None, metavar="DIR",
+                   help="start from this pretraining dataset's vocabulary (to fine-tune its model)")
+
+    bp = sub.add_parser("build-pretrain", help="harvest and public runs -> pretraining dataset")
+    bp.add_argument("--raw", required=True, nargs="+", help="e.g. data/raw/harvest data/raw/public/*")
+    bp.add_argument("--out", required=True)
+    bp.add_argument("--mask", default="none", choices=list(MASKS), help="see tokenization.py")
+    bp.add_argument("--max-len", type=int, default=512)
+    bp.add_argument("--min-freq", type=int, default=5)
+    bp.add_argument("--max-similar", type=int, default=4, help="windows kept per kind of activity")
+    bp.add_argument("--max-windows", type=int, default=64, help="windows kept per session")
+    bp.add_argument("--val-frac", type=float, default=0.1)
+    bp.add_argument("--seed", type=int, default=0)
+    bp.add_argument("--workers", type=int, default=1)
 
     h = sub.add_parser("heldout-dataset", help="encode new runs for a trained fold's model")
     h.add_argument("--raw", required=True, help="new runs, e.g. data/raw/v1_codex")
@@ -167,6 +184,25 @@ def main(argv: list[str] | None = None) -> int:
             n_folds=args.n_folds,
             fold=args.fold,
             permute_seed=args.permute_seed,
+            vocab_from=args.vocab_from,
+        )
+        print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.cmd == "build-pretrain":
+        from ddplab.agent_trace.pretrain import build_pretrain
+
+        manifest = build_pretrain(
+            args.raw,
+            args.out,
+            args.mask,
+            args.max_len,
+            args.min_freq,
+            args.max_similar,
+            args.max_windows,
+            args.val_frac,
+            seed=args.seed,
+            workers=args.workers,
         )
         print(json.dumps(manifest, indent=2))
         return 0

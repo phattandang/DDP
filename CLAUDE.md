@@ -22,6 +22,7 @@ pytest -m ddp                   # spawns CPU processes, slower
 ruff check .
 agent-trace synth --out data/raw/synth
 agent-trace build-dataset --raw data/raw/synth --out data/processed/synth_v1
+agent-trace build-pretrain --raw data/raw/harvest data/raw/public/* --mask neutral --out data/processed/pretrain_neutral   # docs/pretraining.md
 agent-trace train --config configs/agent_trace/baseline.yaml
 torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config configs/agent_trace/baseline.yaml
 scripts/workloads/ddpwork.sh reset pyutils jsutils   # in WSL, before every collected run

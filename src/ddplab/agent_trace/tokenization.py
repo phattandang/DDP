@@ -298,6 +298,10 @@ class Vocab:
         kept = [t for t, c in counts.most_common() if c >= min_freq]
         return cls(["<pad>", "<unk>"] + kept[: max_size - 2])
 
+    def extended(self, other: Vocab) -> Vocab:
+        """This vocabulary with the tokens only `other` has appended: existing ids do not move."""
+        return Vocab(self.itos + [t for t in other.itos if t not in self.stoi])
+
     def encode(self, tokens: Iterable[str]) -> list[int]:
         return [self.stoi.get(t, self.UNK) for t in tokens]
 

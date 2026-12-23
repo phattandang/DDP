@@ -62,6 +62,25 @@ class TraceModel(nn.Module):
         return self.lm_head(h), self.cls_head(pooled)
 
 
+VOCAB_WEIGHTS = ("ev.weight", "comm.weight", "lm_head.weight", "lm_head.bias")
+
+
+def load_pretrained(model: TraceModel, state: dict[str, torch.Tensor]) -> None:
+    """Load weights pretrained on a vocabulary that this model's vocabulary starts with.
+
+    Rows of tokens the pretrained model never had keep their fresh initial values. Anything else
+    that does not fit (another d_model, a smaller vocabulary) is an error, not a partial load.
+    """
+    own = model.state_dict()
+    merged = dict(state)
+    for name in VOCAB_WEIGHTS:
+        old, new = state[name], own[name].clone()
+        if old.shape[0] < new.shape[0] and old.shape[1:] == new.shape[1:]:
+            new[: old.shape[0]] = old
+            merged[name] = new
+    model.load_state_dict(merged)
+
+
 def lm_loss(lm_logits: torch.Tensor, batch: dict[str, Any]) -> torch.Tensor:
     """Next-event cross entropy, ignoring padding."""
     ev, mask = batch["ev"], batch["mask"]

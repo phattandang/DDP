@@ -75,12 +75,18 @@ def build_dataset(
     n_folds: int = 0,
     fold: int = 0,
     permute_seed: int | None = None,
+    vocab_from: str | None = None,
 ) -> dict:
     """Build one dataset. With n_folds > 0, the split is fold `fold` of a group k-fold (test on
     it, validate on the next fold, train on the rest) instead of a single group_split. The split
     depends only on the sessions, split_by and seed, never on the mask, so datasets that differ
     only in mask hold the same sessions in the same splits and can be compared pairwise.
+
+    vocab_from is a pretraining dataset (pretrain.build_pretrain): the vocabulary starts with its
+    tokens under the same ids, as fine-tuning from a model pretrained on it (task.init_from)
+    requires, followed by the tokens only this dataset's train split has.
     """
+    given = load_vocab(vocab_from, mask, max_len) if vocab_from else None
     sessions = load_sessions(raw_dir)
     groups, strata = split_keys(sessions, split_by)
     labels = [s.y for s in sessions]
@@ -102,13 +108,17 @@ def build_dataset(
     train_set = set(split["train"])
     vocab_ev = Vocab.build((streams[i][0] for i in train_set), min_freq=min_freq)
     vocab_comm = Vocab.build((streams[i][1] for i in train_set), min_freq=min_freq)
+    if given:
+        vocab_ev, vocab_comm = given[0].extended(vocab_ev), given[1].extended(vocab_comm)
 
+    unk: dict[str, Counter] = {}
     items: list[dict] = []
     item_split: dict[str, list[int]] = {"train": [], "val": [], "test": []}
     session_split = {i: name for name, idxs in split.items() for i in idxs}
     for i, s in enumerate(sessions):
         toks, comms, dts = streams[i]
         ev_ids, comm_ids = vocab_ev.encode(toks), vocab_comm.encode(comms)
+        _count_unk(unk, s.category, ev_ids, comm_ids)
         for a, b in windows(len(ev_ids), max_len, stride):
             item_split[session_split[i]].append(len(items))
             items.append(
@@ -143,6 +153,9 @@ def build_dataset(
         "seed": seed,
         "vocab_ev": len(vocab_ev),
         "vocab_comm": len(vocab_comm),
+        "vocab_from": vocab_from,
+        "vocab_pretrained": [len(v) for v in given] if given else None,
+        "unk_rate": _unk_rate(unk),
         "labels": LABELS,
         "sessions_per_split": {k: len(v) for k, v in split.items()},
         "windows_per_split": {k: len(v) for k, v in item_split.items()},
@@ -159,6 +172,31 @@ def build_dataset(
     }
     _write_dataset(out_dir, items, item_split, vocab_ev, vocab_comm, manifest, pairs)
     return manifest
+
+
+def load_vocab(processed_dir: str, mask: str, max_len: int) -> tuple[Vocab, Vocab]:
+    """(event, process) vocabularies of a pretraining dataset, checked to fit this one."""
+    with open(os.path.join(processed_dir, "vocab.json"), encoding="utf-8") as f:
+        v = json.load(f)
+    if (v["mask"], v["max_len"]) != (mask, max_len):
+        raise ValueError(f"{processed_dir} has mask {v['mask']!r} and max_len {v['max_len']}, "
+                         f"this dataset {mask!r} and {max_len}: they must match")  # fmt: skip
+    return Vocab(v["vocab_ev"]), Vocab(v["vocab_comm"])
+
+
+def _count_unk(unk: dict[str, Counter], category: str, ev_ids: list[int], comm_ids: list[int]):
+    c = unk.setdefault(category, Counter())
+    c["n"] += len(ev_ids)
+    c["ev"] += ev_ids.count(Vocab.UNK)
+    c["comm"] += comm_ids.count(Vocab.UNK)
+
+
+def _unk_rate(unk: dict[str, Counter]) -> dict[str, dict[str, float]]:
+    """Share of out-of-vocabulary tokens by category: a rate that differs by label is a shortcut."""
+    return {
+        cat: {k: round(c[k] / max(c["n"], 1), 4) for k in ("ev", "comm")}
+        for cat, c in sorted(unk.items())
+    }
 
 
 def map_group(group: str, group_map: dict[str, str] | None) -> str:
@@ -206,10 +244,7 @@ def build_heldout(
         s = sessions[i]
         toks, comms, dts = session_streams(s.events, sm["mask"])
         ev_ids, comm_ids = vocab_ev.encode(toks), vocab_comm.encode(comms)
-        c = unk.setdefault(s.category, Counter())
-        c["n"] += len(ev_ids)
-        c["ev"] += ev_ids.count(Vocab.UNK)
-        c["comm"] += comm_ids.count(Vocab.UNK)
+        _count_unk(unk, s.category, ev_ids, comm_ids)
         for a, b in windows(len(ev_ids), sm["max_len"], sm["stride"]):
             items.append(
                 {
@@ -242,10 +277,7 @@ def build_heldout(
         "seed": sm["seed"],
         "vocab_ev": len(vocab_ev),
         "vocab_comm": len(vocab_comm),
-        "unk_rate": {
-            cat: {k: round(c[k] / max(c["n"], 1), 4) for k in ("ev", "comm")}
-            for cat, c in sorted(unk.items())
-        },
+        "unk_rate": _unk_rate(unk),
         "labels": LABELS,
         "sessions_per_split": {"train": 0, "val": 0, "test": len(keep)},
         "windows_per_split": {k: len(v) for k, v in item_split.items()},

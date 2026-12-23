@@ -1,0 +1,31 @@
+# Next-event pretraining on unlabelled sessions (docs/pretraining.md). Meant for Kaggle, 2x T4:
+#   torchrun --nproc_per_node=2 -m ddplab.agent_trace.cli train --config configs/agent_trace/pretrain.yaml
+# The model section must equal baseline.yaml's: fine-tuning loads these weights, and the
+# comparison with the model trained from scratch is only fair at the same size.
+data:
+  processed_dir: data/processed/pretrain_neutral
+
+model:
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  dropout: 0.1
+
+task:
+  mode: pretrain
+
+train:
+  epochs: 10
+  batch_size: 32        # per process
+  lr: 0.001
+  weight_decay: 0.01
+  grad_clip: 1.0
+  optimizer: adamw
+  amp: fp16             # T4 has no bf16; ignored on CPU
+  num_workers: 2
+  seed: 0
+  out_dir: runs/pretrain_neutral
+  log_every: 50
+
+eval:
+  batch_size: 64

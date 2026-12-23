@@ -18,6 +18,17 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-22 pretraining dataset builder; trial build
+- Question: what is left of the harvest and public sessions once repetition is removed, and can a model pretrained on it be fine-tuned on `v1`? No detection result here.
+- Public data, converted: 3,366 sessions, 8.36M events (THEIA `-5m`, `-3`, `-1r`, `-6r`, TRACE `-1`). No undeclared process. In a sample of up to 250 sessions per source: no malformed line, events in order, 1 of 32,884 execs without an absolute path.
+- Found: the public data is far more repetitive than its size suggests. 2,138 of the 3,366 sessions are ssh logins. Of 101 sampled logins in THEIA `-1r`, 24 distinct token streams; of 96 cron-style `dash` trees, 10.
+- Built (`docs/pretraining.md`): `agent-trace build-pretrain` drops identical windows, keeps 4 of each kind, caps a session at 64 windows and validates on held-out repositories and programs. Training in `pretrain` mode now reports validation loss per source, and the manifest holds unigram and bigram losses to beat.
+- Trial (`7178affb4b23`, mask `neutral`, seed 0, not the final dataset): 4,306 sessions become 12,241 windows (6.0M events), 10,906 train and 1,335 val.
+- Found: with the pretraining vocabulary alone, 10-43% of the process names in `v1` were unknown (`pytest`, `curl`, `seq`, `timeout`), more in benign sessions than in agent ones. `--vocab-from` now appends the labelled train split's own tokens. In fold 0 of `v1` and `v1_codex`, unknown process names are then 0 for agents and at most 1.3% for benign categories, except install (9.6% and 6.2%).
+- Plumbing check, laptop CPU, 99 steps of 16 windows: next-event loss on 200 validation windows 5.72 to 1.66. The bigram has 1.26 on the harvest part and 0.78 on THEIA, so this short run does not beat it.
+- Limits: only a few public programs validate, so the public validation losses rest on few windows. Read the harvest one first.
+- Next: final build when the harvester has passed over all 360 repositories; pretrain (Kaggle, after asking); then `v1` and `v1_codex` folds from the pretrained weights against the same datasets from scratch, paired test.
+
 ### 2026-12-21 harvester for unlabelled pretraining sessions
 - Question: can the next-event model get pretraining data that is not 372 sessions from one laptop's 62 hand-written workloads? A model pretrained only on those would learn this machine's habits, not the shape of system activity.
 - Built (`docs/harvest.md`):
