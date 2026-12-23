@@ -18,7 +18,7 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
-### 2026-12-23 does pretraining help detection? (design fixed before training)
+### 2026-12-23 does pretraining help detection? No: it hurts on the unseen agent (design fixed before training)
 - Question: does a classifier fine-tuned from the pretrained weights (`db378a834a67`, entry below) detect better than the same classifier trained from scratch, above all on the agent it did not train on?
 - Arms: `pretrained` and `scratch`, equal in everything but `task.init_from`: same datasets, vocabulary, seeds, `configs/agent_trace/baseline.yaml` unchanged (10 epochs, batch 16, lr 0.001, one process, no AMP). This is the recipe of the leave-one-agent-out entry of 2026-12-14, except for the larger vocabulary, so `scratch` need not reproduce its 22/30.
 - Data: mask `neutral`, group 5-fold by workload, seed 0 for the folds, `--vocab-from data/processed/pretrain_neutral`. A, Claude to Codex: train on `v1`, test on `v1_codex`. B, Codex to Claude: the reverse. Every session is scored by a model that trained on neither its workload nor its task.
@@ -30,6 +30,28 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Found in the datasets, before training: agents have no `<unk>` process names in any fold, but benign workloads the fold held out do, up to 0.47 of the events in cron (fold 3), 0.42 in batch and 0.41 in install. These are programs only that workload runs. The `<unk>` embedding is trained in `pretrained` and hardly at all in `scratch`, so a difference in FPR may come from there. The primary outcome's recall cannot.
 - Known limits: the mask was chosen knowing both agents, and these Codex sessions have been scored before, so this compares two recipes and is not a clean estimate of performance on a new agent. All of it is one machine, which also produced the harvest part of the pretraining data. No second configuration will be tried on these test sessions if the result disappoints.
 - Runs: Kaggle, 2x T4, one model per process; at most 1 GPU-hour, labelled sessions uploaded as a private dataset (both approved by the owner).
+- Run: code at `478533d`, 200 of 200 models finished, 26 minutes, 0.42 GPU-hours. Checked afterwards: in every pair of arms the config differs in `task.init_from` alone, same dataset version. Outputs in `runs/kaggle/finetune_cv_2d7c5625208b` (git-ignored).
+- Result (186 sessions per row, 30 of an agent; mean of 10 seeds; difference with 95% CI):
+
+  | | | scratch | pretrained | difference | p |
+  |---|---|---|---|---|---|
+  | A, Claude to Codex (primary) | recall | 0.673 | 0.050 | -0.623 [-0.790, -0.440] | 0.002 |
+  | | FPR | 0.057 | 0.078 | +0.021 [-0.019, +0.070] | 0.35 |
+  | | PR-AUC | 0.632 | 0.404 | -0.228 [-0.463, -0.071] | |
+  | B, Codex to Claude | recall | 0.987 | 1.000 | +0.013 [0.000, +0.040] | 0.25 |
+  | | FPR | 0.129 | 0.175 | +0.046 [-0.015, +0.115] | 0.07 |
+  | | PR-AUC | 0.651 | 0.594 | -0.057 [-0.219, +0.073] | |
+  | A on its own agent | recall | 1.000 | 1.000 | 0 | 1 |
+  | | FPR | 0.072 | 0.076 | +0.004 [-0.043, +0.058] | 0.88 |
+  | B on its own agent | recall | 0.967 | 0.967 | 0 | 1 |
+  | | FPR | 0.110 | 0.137 | +0.027 [-0.026, +0.089] | 0.28 |
+
+- Reading by the fixed rule: pretraining hurts. Every seed agrees: 0 to 3 of 30 Codex sessions caught from the pretrained weights, 12 to 25 from scratch. PR-AUC falls too, so moving the threshold would not repair it. No outcome improved clearly. Neither arm meets the "transfers" bar in either direction (scratch: A recall 0.67; B FPR 0.129).
+- The seeds also put the logged 22/30 in place: the same recipe gives 12 to 25 depending on the seed (this vocabulary, GPU). A single seed is not enough for this comparison.
+- In-distribution scores would have hidden this: both arms catch every Claude session in the CV, and validation looks slightly better with pretraining (FPR 0.057 against 0.065), while recall on the other agent collapses.
+- Why (exploratory, a hypothesis): the pretrained arm fits faster (training loss 0.326 against 0.678 after epoch 1) and may settle on what best marks the training agent. Dropping one token type at a time from Claude test sessions (seed 0, folds 0-2, 2 windows per session): both arms lean on the `libuv-worker` process name and `open:home_other`; the fall in the agent logit for `open:home_other` is 2.35, 2.29, 0.82 pretrained against 0.97, 0.67, -0.15 scratch. That token is a median 10.5% of a Claude session's events, 1.2% of a Codex one's and 0.2% of a benign one's: a habit of Claude Code. Not shown to be the cause.
+- What I distrust: 10 agent tasks, two agents, one machine, one pretrained model (one seed) and one fine-tuning recipe. This says that this pretraining with this recipe hurts, not that pretraining cannot help. Another recipe (a frozen encoder, fewer epochs) must not be picked on these Codex sessions.
+- Next: do not use the pretrained weights for the detector. The limit is agent diversity, not unlabelled data: with one agent to learn from, a stronger start learns that agent better. Collect a third agent, then train on two and test on the third, over several seeds; fix any change to the view or recipe before scoring it.
 
 ### 2026-12-22 first pretraining run (Kaggle, 2x T4)
 - Question: does the baseline-size model learn next-event structure beyond a bigram on repositories and programs it never saw? This is not a detection result.

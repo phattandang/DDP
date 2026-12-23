@@ -64,6 +64,10 @@ included. Otherwise a difference could come from the vocabulary, not the pretrai
 
 ## The comparison
 
+Result on 2026-12-23 (`docs/experiment-log.md`): fine-tuning from `db378a834a67` hurt. Trained on
+Claude Code, the pretrained model caught 5% of Codex sessions against 67% from scratch. Do not use
+these weights for the detector.
+
 Both directions of leave-one-agent-out, 5 folds each: 20 datasets, built as above for
 `v1_pre_f0..4` (from `data/raw/v1`) and `v1codex_pre_f0..4` (from `data/raw/v1_codex`), and the
 other agent's sessions encoded for each fold's model:
