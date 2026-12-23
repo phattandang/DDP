@@ -2,7 +2,7 @@
 
     python scripts/kaggle/push_kernel.py --owner NAME --name gpu-smoke \
         --config configs/agent_trace/baseline.yaml --override train.amp=fp16
-    python scripts/kaggle/push_kernel.py --owner NAME --name pretrain-neutral \
+    python scripts/kaggle/push_kernel.py --owner NAME --name train-pretrain-neutral \
         --config configs/agent_trace/pretrain.yaml --dataset ddp-pretrain-neutral \
         --processed data/processed/pretrain_neutral
 

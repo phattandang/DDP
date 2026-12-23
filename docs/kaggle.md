@@ -31,12 +31,13 @@ Open `notebooks/kaggle_train.ipynb` in Kaggle, set Accelerator to GPU T4 x2, att
 notebook to keep open. Sign in once with `kaggle auth login` (CLI 2.x, opens a browser). The run
 checks out the pushed HEAD, and stops at once if it does not get two GPUs or the expected
 dataset version. `--timeout` bounds the quota it can spend. An account without phone verification
-gets a CPU machine with no internet, and no error at push time.
+gets a CPU machine with no internet, and no error at push time. A run named like the dataset was
+refused with "409 Conflict": give them different names.
 
 ```bash
 python scripts/kaggle/push_kernel.py --owner NAME --name gpu-smoke \
   --config configs/agent_trace/baseline.yaml --override train.amp=fp16
-python scripts/kaggle/push_kernel.py --owner NAME --name pretrain-neutral \
+python scripts/kaggle/push_kernel.py --owner NAME --name train-pretrain-neutral \
   --config configs/agent_trace/pretrain.yaml --dataset ddp-pretrain-neutral \
   --processed data/processed/pretrain_neutral
 kaggle kernels status NAME/ddp-gpu-smoke

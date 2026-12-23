@@ -18,6 +18,21 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-22 first pretraining run (Kaggle, 2x T4)
+- Question: does the baseline-size model learn next-event structure beyond a bigram on repositories and programs it never saw? This is not a detection result.
+- GPU smoke test first (synthetic, baseline config, fp16, 2 processes): passed after the owner verified the account's phone number. NCCL, fp16 and the GradScaler work.
+- Run: dataset `db378a834a67`, `configs/agent_trace/pretrain.yaml` (config hash `5923cbe1`), code at `3c2aebf`, seed 0, world size 2, global batch 64, 10 epochs, 206K parameters. About 90 s in total, 2,700 windows/s, data wait 2-3%; 0.03 GPU-hours. Weights in `runs/kaggle/pretrain_neutral_db378a834a67` (git-ignored).
+- Result, next-event loss in nats on held-out groups (one seed, no CI):
+
+  | | unigram | bigram | model, epoch 1 | model, epoch 10 |
+  |---|---|---|---|---|
+  | harvest (1,369 windows, 36 repositories) | 3.198 | 1.336 | 1.135 | 0.714 |
+  | THEIA (64 windows, 3 programs) | 2.747 | 1.113 | 0.940 | 0.684 |
+  | TRACE (2 windows) | 3.708 | 2.579 | 2.220 | 1.805 |
+
+- Reading: it beats the bigram on every source. Part of the gap is not sequence knowledge: the model also sees process names and time gaps, the bigram only the previous event. Validation loss was still falling at epoch 10 (0.724 to 0.713 overall), so it is not converged. The THEIA and TRACE rows rest on too few windows to compare sources.
+- Next: the test that matters is detection. `v1` and `v1_codex` folds fine-tuned from these weights against the same datasets trained from scratch, paired. Design to be fixed here before any of it is trained.
+
 ### 2026-12-22 pretraining dataset builder; trial build
 - Question: what is left of the harvest and public sessions once repetition is removed, and can a model pretrained on it be fine-tuned on `v1`? No detection result here.
 - Public data, converted: 3,366 sessions, 8.36M events (THEIA `-5m`, `-3`, `-1r`, `-6r`, TRACE `-1`). No undeclared process. In a sample of up to 250 sessions per source: no malformed line, events in order, 1 of 32,884 execs without an absolute path.
@@ -28,8 +43,8 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Plumbing check, laptop CPU, 99 steps of 16 windows: next-event loss on 200 validation windows 5.72 to 1.66. The bigram has 1.26 on the harvest part and 0.78 on THEIA, so this short run does not beat it.
 - Limits: only a few public programs validate, so the public validation losses rest on few windows. Read the harvest one first.
 - Final build after the harvester's first pass over the 360 repositories: `db378a834a67`, 4,645 sessions (1,279 harvest), 14,849 windows (7.3M events), 13,414 train and 1,435 val (1,369 harvest, 64 THEIA, 2 TRACE). No group or window in both splits. Bigram loss to beat: 1.336 harvest, 1.113 THEIA. Uploaded to Kaggle as a private dataset (approved by the owner).
-- GPU smoke test, two attempts on 2026-12-22: Kaggle accepted the T4 and internet settings but gave a CPU machine with no network. Most likely the account is not phone-verified. No GPU quota used; the GPU path is still not verified.
-- Next: smoke test, then pretrain on Kaggle (approved); then `v1` and `v1_codex` folds from the pretrained weights against the same datasets from scratch, paired test.
+- The first two GPU smoke tests got a CPU machine with no network, although Kaggle had accepted the T4 and internet settings: the account was not phone-verified yet.
+- Next: pretrain (entry above); then `v1` and `v1_codex` folds from the pretrained weights against the same datasets from scratch, paired test.
 
 ### 2026-12-21 harvester for unlabelled pretraining sessions
 - Question: can the next-event model get pretraining data that is not 372 sessions from one laptop's 62 hand-written workloads? A model pretrained only on those would learn this machine's habits, not the shape of system activity.
