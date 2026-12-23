@@ -140,3 +140,84 @@ def compare_reports(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
         idx = cats == cat
         out["slices"][cat] = M.paired_comparison(y[idx], p_old[idx], p_new[idx])
     return _clean(out)
+
+
+def _sign_flip_p(effects: np.ndarray, rng: np.random.Generator, n_draws: int = 20000) -> float:
+    """Two-sided p-value of sum(effects) if each group's effect were equally likely to have the
+    opposite sign. Exact up to 14 groups."""
+    k = len(effects)
+    if k <= 14:
+        signs = 1 - 2 * ((np.arange(2**k)[:, None] >> np.arange(k)) & 1)
+        extra = 0
+    else:
+        signs = rng.choice([-1, 1], size=(n_draws, k))
+        extra = 1  # count the observed assignment too, so p is never 0
+    hits = np.sum(np.abs(signs @ effects) >= abs(effects.sum()) - 1e-12)
+    return float((hits + extra) / (len(signs) + extra))
+
+
+def compare_seeds(
+    old: list[dict[str, Any]], new: list[dict[str, Any]], n_boot: int = 2000, seed: int = 0
+) -> dict[str, Any]:
+    """Compare two training recipes, each given as one pooled report per training seed.
+
+    Recall and FPR are averaged over seeds. Runs of a workload stand or fall together, so the
+    workload is what counts as independent: the CIs resample workloads (the same ones for both
+    recipes) and, within a recipe, seeds; the p-values flip the sign of whole workloads'
+    differences. PR-AUC gets a CI only.
+    """
+    base = sorted((s["sid"], s["y"], s["group"]) for s in old[0]["sessions"])
+    for r in [*old, *new]:
+        if sorted((s["sid"], s["y"], s["group"]) for s in r["sessions"]) != base:
+            raise ValueError("the reports cover different sessions")
+    if len({r["threshold"] for r in [*old, *new]}) != 1:
+        raise ValueError("the reports use different thresholds")
+    thr = old[0]["threshold"]
+    y = np.array([b[1] for b in base])
+
+    def scores(reports: list[dict[str, Any]]) -> np.ndarray:  # seeds x sessions
+        return np.array(
+            [[s["score"] for s in sorted(r["sessions"], key=lambda s: s["sid"])] for r in reports]
+        )
+
+    a, b = scores(old), scores(new)
+    rng = np.random.default_rng(seed)
+    members: dict[int, list[np.ndarray]] = {}
+    for label in (1, 0):
+        names = sorted({g for _, lab, g in base if lab == label})
+        members[label] = [
+            np.array([i for i, x in enumerate(base) if x[2] == g and x[1] == label]) for g in names
+        ]
+
+    def pr_auc(m: np.ndarray, idx: np.ndarray) -> float:
+        return float(np.mean([M.average_precision(y[idx], row[idx]) for row in m]))
+
+    boot: dict[str, list[float]] = {"recall": [], "fpr": [], "pr_auc": []}
+    for _ in range(n_boot):
+        sa, sb = (m[rng.integers(len(m), size=len(m))] for m in (a, b))
+        pick = {
+            lab: np.concatenate([gs[i] for i in rng.integers(len(gs), size=len(gs))])
+            for lab, gs in members.items()
+        }
+        for name, lab in (("recall", 1), ("fpr", 0)):
+            i = pick[lab]
+            boot[name].append(float((sb[:, i] >= thr).mean() - (sa[:, i] >= thr).mean()))
+        i = np.concatenate([pick[1], pick[0]])
+        boot["pr_auc"].append(pr_auc(sb, i) - pr_auc(sa, i))
+
+    out: dict[str, Any] = {"n_sessions": len(base), "n_seeds": len(old), "threshold": thr}
+    everyone = np.arange(len(base))
+    for name, lab in (("recall", 1), ("fpr", 0), ("pr_auc", None)):
+        if lab is None:
+            va, vb, p = pr_auc(a, everyone), pr_auc(b, everyone), None
+            per_seed = [[pr_auc(m[[j]], everyone) for j in range(len(m))] for m in (a, b)]
+        else:
+            on = y == lab
+            va, vb = float((a[:, on] >= thr).mean()), float((b[:, on] >= thr).mean())
+            per_seed = [(m[:, on] >= thr).mean(1).tolist() for m in (a, b)]
+            diff = (b >= thr).mean(0) - (a >= thr).mean(0)
+            p = _sign_flip_p(np.array([diff[i].sum() for i in members[lab]]), rng)
+        lo, hi = np.percentile(boot[name], [2.5, 97.5])
+        out[name] = {"old": va, "new": vb, "diff": vb - va, "ci": [float(lo), float(hi)],
+                     "p_value": p, "old_seeds": per_seed[0], "new_seeds": per_seed[1]}  # fmt: skip
+    return _clean(out)

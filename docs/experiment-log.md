@@ -18,6 +18,19 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-23 does pretraining help detection? (design fixed before training)
+- Question: does a classifier fine-tuned from the pretrained weights (`db378a834a67`, entry below) detect better than the same classifier trained from scratch, above all on the agent it did not train on?
+- Arms: `pretrained` and `scratch`, equal in everything but `task.init_from`: same datasets, vocabulary, seeds, `configs/agent_trace/baseline.yaml` unchanged (10 epochs, batch 16, lr 0.001, one process, no AMP). This is the recipe of the leave-one-agent-out entry of 2026-12-14, except for the larger vocabulary, so `scratch` need not reproduce its 22/30.
+- Data: mask `neutral`, group 5-fold by workload, seed 0 for the folds, `--vocab-from data/processed/pretrain_neutral`. A, Claude to Codex: train on `v1`, test on `v1_codex`. B, Codex to Claude: the reverse. Every session is scored by a model that trained on neither its workload nor its task.
+- Seeds: 10 training seeds (0-9) per arm, fold and direction: 200 models. Each reported number is a mean over seeds.
+- Primary outcome: direction A, cross-agent, threshold 0.5. Pretraining "helps" if the 95% CI of the recall difference is above 0 and the mean FPR is at most 0.02 higher. If recall and FPR both rise by more than that, it is a shift of the threshold unless the CI of the PR-AUC difference is above 0 too. "Hurts" is the mirror image. Anything else is "no difference shown".
+- Secondary, no claim from them alone: B cross-agent; each direction on its own agent; and the earlier bar for "transfers" (recall at least 0.8 with FPR at most 0.10) for both arms.
+- Statistics: `report.compare_seeds`. CIs resample workloads and seeds, p-values flip the sign of whole workloads. The recall comparison has 10 agent workloads, so only a large effect can show.
+- Datasets: bundle `2d7c5625208b`. Same sessions in the same splits as the logged `v1_neutral` and `v1codex_neutral` folds (checked), no workload in two splits.
+- Found in the datasets, before training: agents have no `<unk>` process names in any fold, but benign workloads the fold held out do, up to 0.47 of the events in cron (fold 3), 0.42 in batch and 0.41 in install. These are programs only that workload runs. The `<unk>` embedding is trained in `pretrained` and hardly at all in `scratch`, so a difference in FPR may come from there. The primary outcome's recall cannot.
+- Known limits: the mask was chosen knowing both agents, and these Codex sessions have been scored before, so this compares two recipes and is not a clean estimate of performance on a new agent. All of it is one machine, which also produced the harvest part of the pretraining data. No second configuration will be tried on these test sessions if the result disappoints.
+- Runs: Kaggle, 2x T4, one model per process; at most 1 GPU-hour, labelled sessions uploaded as a private dataset (both approved by the owner).
+
 ### 2026-12-22 first pretraining run (Kaggle, 2x T4)
 - Question: does the baseline-size model learn next-event structure beyond a bigram on repositories and programs it never saw? This is not a detection result.
 - GPU smoke test first (synthetic, baseline config, fp16, 2 processes): passed after the owner verified the account's phone number. NCCL, fp16 and the GradScaler work.

@@ -40,6 +40,10 @@ python scripts/kaggle/push_kernel.py --owner NAME --name gpu-smoke \
 python scripts/kaggle/push_kernel.py --owner NAME --name train-pretrain-neutral \
   --config configs/agent_trace/pretrain.yaml --dataset ddp-pretrain-neutral \
   --processed data/processed/pretrain_neutral
+# a script of the repo in place of one training, with an earlier run's output attached
+python scripts/kaggle/push_kernel.py --owner NAME --name finetune-cv --timeout 3000 \
+  --script "scripts/agent_trace/pretrain_cv.py run --jobs 4" --dataset ddp-ft-neutral \
+  --processed data/processed/ft_neutral --kernel ddp-train-pretrain-neutral
 kaggle kernels status NAME/ddp-gpu-smoke
 kaggle kernels output NAME/ddp-gpu-smoke -p runs/kaggle/gpu-smoke
 kaggle quota

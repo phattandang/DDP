@@ -61,3 +61,25 @@ harvester never runs `pytest`, `curl` or `seq` under those names.)
 
 **The fair comparison** is with a model trained from scratch on the same dataset, vocabulary
 included. Otherwise a difference could come from the vocabulary, not the pretraining.
+
+## The comparison
+
+Both directions of leave-one-agent-out, 5 folds each: 20 datasets, built as above for
+`v1_pre_f0..4` (from `data/raw/v1`) and `v1codex_pre_f0..4` (from `data/raw/v1_codex`), and the
+other agent's sessions encoded for each fold's model:
+
+```bash
+agent-trace heldout-dataset --raw data/raw/v1_codex --source data/processed/cv/v1_pre_f0 \
+  --map-group agent_codex_=agent_claude_ --out data/processed/cv/v1_pre_codex_f0
+agent-trace heldout-dataset --raw data/raw/v1 --source data/processed/cv/v1codex_pre_f0 \
+  --map-group agent_claude_=agent_codex_ --out data/processed/cv/v1codex_pre_claude_f0
+```
+
+`scripts/agent_trace/pretrain_cv.py` does the rest: `bundle` packs the datasets into one folder
+to upload, `run` trains every seed, fold, direction and arm (the arms differ in `task.init_from`
+alone), and `report` compares the arms. `push_kernel.py --script` starts `run` on Kaggle, with
+the pretrained weights attached from the run that made them.
+
+The report averages recall and false positive rate over training seeds. Its intervals resample
+workloads and seeds, and its p-values flip whole workloads (`report.compare_seeds`): the three
+runs of a workload are nearly copies, so a test that counts sessions would overstate the evidence.

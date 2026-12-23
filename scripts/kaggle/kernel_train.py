@@ -1,4 +1,5 @@
-"""Runs on Kaggle: train one config on every GPU there. Pushed by push_kernel.py, which fills JOB.
+"""Runs on Kaggle: train one config on every GPU there, or run one script of the repo. Pushed by
+push_kernel.py, which fills JOB.
 
 Only the standard library until the repo is cloned, at a fixed commit, into /tmp: what is left in
 /kaggle/working is the kernel's output, and that should be the run directory alone.
@@ -70,6 +71,13 @@ def main():
     sh("git", "checkout", "-q", JOB["commit"], cwd=repo)
     env = {**os.environ, "PYTHONPATH": str(repo / "src")}
     cli = ("-m", "ddplab.agent_trace.cli")
+    out = WORK / "runs" / JOB["name"]
+
+    if JOB.get("script"):  # it checks its inputs against the version itself
+        sh(sys.executable, *JOB["script"], "--input", INPUT, "--version", JOB["dataset_version"],
+           "--out", out, "--gpus", gpus, env=env, cwd=repo)  # fmt: skip
+        print("JOB DONE", JOB["name"], flush=True)
+        return
 
     if JOB["dataset"]:
         data = find_dataset()
@@ -83,7 +91,6 @@ def main():
         sh(sys.executable, *cli, "build-dataset", "--raw", raw, "--out", data, env=env, cwd=repo,
            stdout=subprocess.DEVNULL)  # fmt: skip
 
-    out = WORK / "runs" / JOB["name"]
     args = ["--config", JOB["config"]]
     for o in (f"data.processed_dir={data}", f"train.out_dir={out}", *JOB["overrides"]):
         args += ["--override", o]

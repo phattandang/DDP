@@ -3,7 +3,13 @@ import math
 
 import pytest
 
-from ddplab.agent_trace.report import aggregate_sessions, compare_reports, pool_reports, summarize
+from ddplab.agent_trace.report import (
+    aggregate_sessions,
+    compare_reports,
+    compare_seeds,
+    pool_reports,
+    summarize,
+)
 
 
 def _rows():
@@ -65,3 +71,40 @@ def test_report_does_not_depend_on_row_order():
     a = summarize(rows, n_boot=100, seed=0)
     b = summarize(rows[::-1], n_boot=100, seed=0)
     assert a == b
+
+
+def _seeded(caught_tasks, flagged_jobs):
+    """One pooled report: 8 agent tasks and 20 benign jobs, 3 runs each, decided per workload."""
+    rows = []
+    for w, label, cat, hit in (
+        *((f"task{i}", 1, "agent", i < caught_tasks) for i in range(8)),
+        *((f"job{i}", 0, "ci", i < flagged_jobs) for i in range(20)),
+    ):
+        rows += [(f"{w}_{r}", label, 0.9 if hit else 0.1, cat, w) for r in range(3)]
+    return summarize(rows, n_boot=0)
+
+
+def test_compare_seeds_counts_workloads_not_runs():
+    old, new = [_seeded(1, 2)] * 3, [_seeded(8, 2)] * 3
+    r = compare_seeds(old, new, n_boot=200)
+    json.dumps(r)
+    assert math.isclose(r["recall"]["diff"], 7 / 8) and r["recall"]["ci"][0] > 0
+    # 7 changed tasks, all better: 2 of the 2^7 sign patterns are as extreme, not 2 of 2^21
+    assert math.isclose(r["recall"]["p_value"], 2 / 2**7)
+    assert r["fpr"]["diff"] == 0 and r["fpr"]["p_value"] == 1.0
+    assert r["pr_auc"]["diff"] > 0
+
+
+def test_compare_seeds_averages_seeds():
+    same = compare_seeds([_seeded(4, 2)], [_seeded(4, 2)], n_boot=50)
+    assert same["recall"]["diff"] == 0 and same["recall"]["ci"] == [0, 0]
+    r = compare_seeds([_seeded(4, 2)] * 2, [_seeded(3, 2), _seeded(5, 2)], n_boot=200)
+    assert math.isclose(r["recall"]["diff"], 0, abs_tol=1e-12)
+    assert r["recall"]["new_seeds"] == [3 / 8, 5 / 8]
+    assert r["recall"]["ci"][0] < 0 < r["recall"]["ci"][1]  # seeds disagree: that is uncertainty
+
+
+def test_compare_seeds_refuses_different_sessions():
+    other = summarize([("x", 1, 0.9, "agent", "t"), ("z", 0, 0.1, "ci", "j")], n_boot=0)
+    with pytest.raises(ValueError, match="different sessions"):
+        compare_seeds([_seeded(1, 1)], [other], n_boot=10)
