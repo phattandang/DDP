@@ -18,7 +18,7 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
-### 2026-12-23 why did pretraining hurt? (design fixed before running)
+### 2026-12-23 why did pretraining hurt? Mostly not for the reason given (design fixed before running)
 - Question: is the explanation in the entry below true? It has two parts. (1) The pretrained model fits faster. (2) It misses Codex because it relies on `open:home_other`, a habit of Claude Code.
 - Part 1, from the logs of the finished run: training loss is lower from the pretrained weights in 50 of 50 Claude-trained pairs after epochs 1 to 5, and in 49 of 50 after epoch 10. True. Whether fitting more is what loses Codex is a separate claim, tested by (c).
 - Interventions, direction A only, same bundle and recipe, seeds 0-4, against the same seeds of the finished run (`pretrain_cv.py run --suite why`, 125 models):
@@ -30,6 +30,21 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Statistics: `report.compare_contrasts`, workloads and seeds resampled.
 - This diagnoses a finished comparison. No recipe or view will be chosen from it: these Codex sessions have been used too often.
 - Runs: Kaggle, within what is left of the 1 GPU-hour the owner approved for the comparison (0.42 used); no new upload.
+- Run: code at `f3d4f6b`, 125 of 125 models finished, 0.39 GPU-hours. Outputs in `runs/kaggle/finetune_why_2d7c5625208b` (git-ignored).
+- Result, Codex recall (30 sessions, mean of seeds 0-4):
+
+  | | scratch | pretrained | gap | gap closed (95% CI) |
+  |---|---|---|---|---|
+  | as before | 0.740 | 0.047 | 0.693 | |
+  | (a) home reads hidden | 0.760 | 0.253 | 0.507 | 0.187 [-0.033, +0.427] |
+  | (b) control: tmp reads hidden | 0.640 | 0.067 | 0.573 | 0.120 [-0.087, +0.327] |
+
+  - The pretrained arm gains 0.207 [+0.033, +0.413] (p = 0.03) from (a) and 0.020 [-0.067, +0.120] from (b). (a) closes 0.067 more of the gap than (b) [-0.213, +0.360]: not distinguishable.
+  - (c) 30 epochs from scratch: recall 0.747, a change of +0.007 [-0.173, +0.180], although the final training loss (0.075) is as low as the pretrained arm's after 10 epochs (0.078).
+  - Without training (seed 0): with Claude's share of `open:home_other`, the pretrained models catch 27 of 30 Codex sessions instead of 1; with Claude's share of `open:tmp`, 6. From scratch: 25, then 28 and 29.
+- Reading by the fixed rule: "home reads cause the misses" is not supported. (a) closes 27% of the gap, just above the 25% that would have refuted it, with a CI that includes 0: at most part of the reason. "Fitting further loses Codex" is not supported: fitting as far from scratch costs nothing.
+- So the explanation in the entry below was mostly wrong. The pretrained model does fit faster and does react strongly to home reads, but most of the gap stays when either is taken away. What causes the rest is unknown.
+- Lesson: the test without training looked like strong support and was misleading. That adding a cue flips the decision does not show that the model needs the cue: retrained without it, it finds others.
 
 ### 2026-12-23 does pretraining help detection? No: it hurts on the unseen agent (design fixed before training)
 - Question: does a classifier fine-tuned from the pretrained weights (`db378a834a67`, entry below) detect better than the same classifier trained from scratch, above all on the agent it did not train on?
@@ -62,9 +77,9 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Reading by the fixed rule: pretraining hurts. Every seed agrees: 0 to 3 of 30 Codex sessions caught from the pretrained weights, 12 to 25 from scratch. PR-AUC falls too, so moving the threshold would not repair it. No outcome improved clearly. Neither arm meets the "transfers" bar in either direction (scratch: A recall 0.67; B FPR 0.129).
 - The seeds also put the logged 22/30 in place: the same recipe gives 12 to 25 depending on the seed (this vocabulary, GPU). A single seed is not enough for this comparison.
 - In-distribution scores would have hidden this: both arms catch every Claude session in the CV, and validation looks slightly better with pretraining (FPR 0.057 against 0.065), while recall on the other agent collapses.
-- Why (exploratory, a hypothesis): the pretrained arm fits faster (training loss 0.326 against 0.678 after epoch 1) and may settle on what best marks the training agent. Dropping one token type at a time from Claude test sessions (seed 0, folds 0-2, 2 windows per session): both arms lean on the `libuv-worker` process name and `open:home_other`; the fall in the agent logit for `open:home_other` is 2.35, 2.29, 0.82 pretrained against 0.97, 0.67, -0.15 scratch. That token is a median 10.5% of a Claude session's events, 1.2% of a Codex one's and 0.2% of a benign one's: a habit of Claude Code. Not shown to be the cause.
+- Why (exploratory, a hypothesis): the pretrained arm fits faster (training loss 0.326 against 0.678 after epoch 1) and may settle on what best marks the training agent. Dropping one token type at a time from Claude test sessions (seed 0, folds 0-2, 2 windows per session): both arms lean on the `libuv-worker` process name and `open:home_other`; the fall in the agent logit for `open:home_other` is 2.35, 2.29, 0.82 pretrained against 0.97, 0.67, -0.15 scratch. That token is a median 10.5% of a Claude session's events, 1.2% of a Codex one's and 0.2% of a benign one's: a habit of Claude Code. Not shown to be the cause. (Tested in the entry above: at most a small part of it.)
 - What I distrust: 10 agent tasks, two agents, one machine, one pretrained model (one seed) and one fine-tuning recipe. This says that this pretraining with this recipe hurts, not that pretraining cannot help. Another recipe (a frozen encoder, fewer epochs) must not be picked on these Codex sessions.
-- Next: do not use the pretrained weights for the detector. The limit is agent diversity, not unlabelled data: with one agent to learn from, a stronger start learns that agent better. Collect a third agent, then train on two and test on the third, over several seeds; fix any change to the view or recipe before scoring it.
+- Next: do not use the pretrained weights for the detector. The limit is agent diversity, not unlabelled data: with one agent to learn from, nothing tells the model which habits are that agent's own. (Edited after the entry above; it first said that a stronger start learns the agent better, which that test did not support.) Collect a third agent, then train on two and test on the third, over several seeds; fix any change to the view or recipe before scoring it.
 
 ### 2026-12-22 first pretraining run (Kaggle, 2x T4)
 - Question: does the baseline-size model learn next-event structure beyond a bigram on repositories and programs it never saw? This is not a detection result.
