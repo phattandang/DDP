@@ -25,6 +25,24 @@ Run this once before real data exists, and again after changing the trainer. Pus
 
 Open `notebooks/kaggle_train.ipynb` in Kaggle, set Accelerator to GPU T4 x2, attach your dataset, edit the repo URL in the first cell, and run. The notebook clones the repo, installs it without touching Kaggle's preinstalled torch, and launches `torchrun --nproc_per_node=2`.
 
+## Run from the command line
+
+`scripts/kaggle/push_kernel.py` starts the same training as a private script run on 2x T4, with no
+notebook to keep open. Sign in once with `kaggle auth login` (CLI 2.x, opens a browser). The run
+checks out the pushed HEAD, and stops at once if it does not get two GPUs or the expected
+dataset version. `--timeout` bounds the quota it can spend.
+
+```bash
+python scripts/kaggle/push_kernel.py --owner NAME --name gpu-smoke \
+  --config configs/agent_trace/baseline.yaml --override train.amp=fp16
+python scripts/kaggle/push_kernel.py --owner NAME --name pretrain-neutral \
+  --config configs/agent_trace/pretrain.yaml --dataset ddp-pretrain-neutral \
+  --processed data/processed/pretrain_neutral
+kaggle kernels status NAME/ddp-gpu-smoke
+kaggle kernels output NAME/ddp-gpu-smoke -p runs/kaggle/gpu-smoke
+kaggle quota
+```
+
 ## Practicalities
 
 - An open interactive session counts against your quota even when idle. Stop it when done.
