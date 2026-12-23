@@ -4,6 +4,8 @@
         --init runs/kaggle/.../final.pt                 # pack the 20 fold datasets
     python scripts/agent_trace/pretrain_cv.py run --input DIR --version V --out runs/ft   # train
     python scripts/agent_trace/pretrain_cv.py report --results runs/ft/results.tar.gz --out FILE
+    python scripts/agent_trace/pretrain_cv.py run --suite why ...    # why the arms differ
+    python scripts/agent_trace/pretrain_cv.py why --results MAIN.tar.gz WHY.tar.gz --out FILE
 
 `bundle` expects the datasets of docs/pretraining.md ("The comparison") in data/processed/cv.
 `run` trains every (seed, fold, direction, arm) with configs/agent_trace/baseline.yaml, one
@@ -38,6 +40,17 @@ DIRECTIONS = {
 }
 ARMS = ("scratch", "pretrained")
 N_FOLDS = 5
+# suite -> {condition: which models to train, and what to change for both arms}. "drop" removes
+# one event type from every session, in training and test alike.
+A_ONLY = ("claude_to_codex",)
+SUITES = {
+    "main": {"": {}},
+    "why": {
+        "no_home.": {"directions": A_ONLY, "drop": "open:home_other"},
+        "no_tmp.": {"directions": A_ONLY, "drop": "open:tmp"},
+        "long.": {"directions": A_ONLY, "arms": ("scratch",), "overrides": ["train.epochs=30"]},
+    },
+}
 CONFIG = "configs/agent_trace/baseline.yaml"
 
 
@@ -102,6 +115,20 @@ def find_inputs(root: Path, version: str, work: Path, init: str | None) -> Path:
     raise SystemExit(f"no final.pt with the bundle's hash among {weights}")
 
 
+def drop_event(src: Path, dst: Path, token: str) -> None:
+    """Copy a dataset without one event type. Sessions, windows and splits stay the same."""
+    with gzip.open(src / "dataset.json.gz", "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    gone = data["vocab_ev"].index(token)
+    for it in data["items"]:
+        keep = [i for i, e in enumerate(it["ev"]) if e != gone] or [0]
+        for key in ("ev", "comm", "dt"):
+            it[key] = [it[key][i] for i in keep]
+    dst.mkdir(parents=True)
+    with gzip.open(dst / "dataset.json.gz", "wt", 1, encoding="utf-8") as f:
+        json.dump(data, f)
+
+
 def pick_gpu(gpus) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = str(gpus.get())
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -115,8 +142,8 @@ def one_model(job: dict) -> str:
     from ddplab.config import load_config
 
     train_name, cross_name = DIRECTIONS[job["direction"]]
-    out = Path(job["out"], f"{job['direction']}_{job['arm']}_s{job['seed']}_f{job['fold']}")
-    data = Path(job["work"], "data")
+    name = f"{job['condition']}{job['direction']}_{job['arm']}_s{job['seed']}_f{job['fold']}"
+    out, data = Path(job["out"], name), Path(job["data"])
     base = [f"train.seed={job['seed']}", "eval.n_boot=0", "train.log_every=0", *job["overrides"]]
     if job["arm"] == "pretrained":
         base.append(f"task.init_from={job['init']}")
@@ -146,11 +173,20 @@ def run(args) -> int:
         work = Path(tmp)
         init = find_inputs(Path(args.input), args.version, work, args.init)
         # seeds outermost: a run cut short by the deadline still leaves whole seeds
+        suite = SUITES[args.suite]
+        for cond, c in suite.items():
+            if "drop" in c:
+                for name in [n for d in c["directions"] for n in DIRECTIONS[d]]:
+                    for k in range(args.folds):
+                        drop_event(work / "data" / f"{name}_f{k}",
+                                   work / f"data_{cond}" / f"{name}_f{k}", c["drop"])  # fmt: skip
         jobs = [
-            {"seed": s, "fold": k, "direction": d, "arm": a, "out": str(work / "out"),
-             "work": tmp, "init": str(init), "overrides": args.override,
-             "deadline": start + args.deadline}
-            for s in range(args.seeds) for k in range(args.folds) for d in DIRECTIONS for a in ARMS
+            {"seed": s, "fold": k, "direction": d, "arm": a, "condition": cond,
+             "out": str(work / "out"), "init": str(init), "deadline": start + args.deadline,
+             "data": str(work / (f"data_{cond}" if "drop" in c else "data")),
+             "overrides": [*c.get("overrides", []), *args.override]}
+            for s in range(args.seeds) for k in range(args.folds) for cond, c in suite.items()
+            for d in c.get("directions", DIRECTIONS) for a in c.get("arms", ARMS)
         ]  # fmt: skip
         ctx = mp.get_context("spawn")
         gpus = ctx.Queue()
@@ -176,16 +212,60 @@ def run(args) -> int:
     return 1 if failed or skipped else 0
 
 
-def report(args) -> int:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-    from ddplab.agent_trace.report import compare_seeds, pool_reports
-
-    found: dict[str, dict] = {}
-    with tarfile.open(args.results) as tar:
+def read_reports(path: str) -> dict[str, dict]:
+    """"model/test set" -> report, from a results.tar.gz."""
+    found = {}
+    with tarfile.open(path) as tar:
         for member in tar:
             if member.name.endswith("/eval_test.json"):
                 _, model, test, _ = member.name.split("/")
                 found[f"{model}/{test}"] = json.load(tar.extractfile(member))
+    return found
+
+
+def why(args) -> int:
+    """How each condition of the "why" suite changes Codex recall, against the main run."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+    from ddplab.agent_trace.report import compare_contrasts, pool_reports
+
+    found = {**read_reports(args.results[0]), **read_reports(args.results[1])}
+    seeds = sorted({int(re.search(r"_s(\d+)_f\d+/", k)[1]) for k in found if k[:3] == "no_"})
+    arms = {
+        f"{cond}{a}": [
+            pool_reports([found[f"{cond}{A_ONLY[0]}_{a}_s{s}_f{k}/cross"] for k in range(N_FOLDS)],
+                         n_boot=0) for s in seeds]
+        for cond, a in [("", "scratch"), ("", "pretrained"), ("long.", "scratch"),
+                        *[(c, a) for c in ("no_home.", "no_tmp.") for a in ARMS]]
+    }  # fmt: skip
+    gap = {c: {f"{c}scratch": 1, f"{c}pretrained": -1} for c in ("", "no_home.", "no_tmp.")}
+
+    def minus(x: dict, y: dict) -> dict:
+        return {k: x.get(k, 0) - y.get(k, 0) for k in {**x, **y}}
+
+    contrasts = {
+        "gap": gap[""],
+        "gap closed by hiding home reads": minus(gap[""], gap["no_home."]),
+        "gap closed by hiding tmp reads": minus(gap[""], gap["no_tmp."]),
+        "home closes more than tmp": minus(gap["no_tmp."], gap["no_home."]),
+        "pretrained gains, home reads hidden": {"no_home.pretrained": 1, "pretrained": -1},
+        "pretrained gains, tmp reads hidden": {"no_tmp.pretrained": 1, "pretrained": -1},
+        "scratch, 30 epochs minus 10": {"long.scratch": 1, "scratch": -1},
+    }
+    r = compare_contrasts(arms, contrasts)
+    for name, m in r["models"].items():
+        print(f"  {name:20s} recall {m['recall']:.3f}  fpr {m['fpr']:.3f}")
+    for name, x in r["contrasts"].items():
+        print(f"  {name:38s} {x['value']:+.3f} [{x['ci'][0]:+.3f}, {x['ci'][1]:+.3f}]  "
+              f"p {x['p_value']:.4f}")  # fmt: skip
+    Path(args.out).write_text(json.dumps(r, indent=2), encoding="utf-8")
+    return 0
+
+
+def report(args) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+    from ddplab.agent_trace.report import compare_seeds, pool_reports
+
+    found = read_reports(args.results)
     seeds = sorted({int(re.search(r"_s(\d+)_f\d+/", k)[1]) for k in found})
     result = {}
     for d in DIRECTIONS:
@@ -219,6 +299,7 @@ def main() -> int:
     r.add_argument("--version", required=True, help="the bundle's dataset_version")
     r.add_argument("--init", default=None, help="pretrained weights (default: found in --input)")
     r.add_argument("--out", required=True)
+    r.add_argument("--suite", default="main", choices=list(SUITES))
     r.add_argument("--seeds", type=int, default=10)
     r.add_argument("--folds", type=int, default=N_FOLDS, help="fewer only to test the script")
     r.add_argument("--gpus", type=int, default=0)
@@ -228,8 +309,11 @@ def main() -> int:
     p = sub.add_parser("report")
     p.add_argument("--results", required=True)
     p.add_argument("--out", required=True)
+    w = sub.add_parser("why")
+    w.add_argument("--results", required=True, nargs=2, help="of the main and the why suite")
+    w.add_argument("--out", required=True)
     args = ap.parse_args()
-    return {"bundle": bundle, "run": run, "report": report}[args.cmd](args)
+    return {"bundle": bundle, "run": run, "report": report, "why": why}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,19 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-23 why did pretraining hurt? (design fixed before running)
+- Question: is the explanation in the entry below true? It has two parts. (1) The pretrained model fits faster. (2) It misses Codex because it relies on `open:home_other`, a habit of Claude Code.
+- Part 1, from the logs of the finished run: training loss is lower from the pretrained weights in 50 of 50 Claude-trained pairs after epochs 1 to 5, and in 49 of 50 after epoch 10. True. Whether fitting more is what loses Codex is a separate claim, tested by (c).
+- Interventions, direction A only, same bundle and recipe, seeds 0-4, against the same seeds of the finished run (`pretrain_cv.py run --suite why`, 125 models):
+  - (a) `open:home_other` removed from every session, training and test, both arms.
+  - (b) Control: `open:tmp` removed the same way. It is as frequent in Claude sessions (median 12.0% of events against 10.5%) and even rarer in Codex (0.2% against 1.2%), so if hiding any habit of Claude Code would do, (b) helps as much as (a).
+  - (c) From scratch for 30 epochs instead of 10.
+- Test without training (seed 0 weights of the finished run): turn a random part of each Codex session's `open:sysfiles` events into `open:home_other` until it has Claude's median share, and the same with `open:tmp`.
+- Reading, fixed now. "Home reads cause the misses" is supported if (a) closes at least half of the recall gap with a 95% CI above 0, the pretrained arm itself gains (CI above 0), and (a) closes more than (b) (CI above 0). It is refuted if (a) closes less than a quarter. Anything between is "part of the reason". "Fitting further loses Codex" is supported if (c) lowers recall by at least half of the gap with a CI below 0. The test without training is support only: it edits sessions in a way no real agent does.
+- Statistics: `report.compare_contrasts`, workloads and seeds resampled.
+- This diagnoses a finished comparison. No recipe or view will be chosen from it: these Codex sessions have been used too often.
+- Runs: Kaggle, within what is left of the 1 GPU-hour the owner approved for the comparison (0.42 used); no new upload.
+
 ### 2026-12-23 does pretraining help detection? No: it hurts on the unseen agent (design fixed before training)
 - Question: does a classifier fine-tuned from the pretrained weights (`db378a834a67`, entry below) detect better than the same classifier trained from scratch, above all on the agent it did not train on?
 - Arms: `pretrained` and `scratch`, equal in everything but `task.init_from`: same datasets, vocabulary, seeds, `configs/agent_trace/baseline.yaml` unchanged (10 epochs, batch 16, lr 0.001, one process, no AMP). This is the recipe of the leave-one-agent-out entry of 2026-12-14, except for the larger vocabulary, so `scratch` need not reproduce its 22/30.

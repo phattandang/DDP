@@ -221,3 +221,52 @@ def compare_seeds(
         out[name] = {"old": va, "new": vb, "diff": vb - va, "ci": [float(lo), float(hi)],
                      "p_value": p, "old_seeds": per_seed[0], "new_seeds": per_seed[1]}  # fmt: skip
     return _clean(out)
+
+
+def compare_contrasts(
+    arms: dict[str, list[dict[str, Any]]],
+    contrasts: dict[str, dict[str, float]],
+    n_boot: int = 5000,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Weighted sums of recall over several recipes, e.g. how much a gap between two shrinks.
+
+    arms holds one pooled report per seed for each recipe; a contrast maps recipes to weights.
+    Same units as compare_seeds: CIs resample workloads and each recipe's seeds, p-values flip
+    whole workloads.
+    """
+    hit: dict[str, np.ndarray] = {}
+    models, sids, groups = {}, None, None
+    for name, reports in arms.items():
+        rows = []
+        for r in reports:
+            pos = sorted((s for s in r["sessions"] if s["y"]), key=lambda s: s["sid"])
+            if sids is None:
+                sids, groups = [s["sid"] for s in pos], [s["group"] for s in pos]
+            if [s["sid"] for s in pos] != sids:
+                raise ValueError("the reports cover different sessions")
+            rows.append([s["score"] >= r["threshold"] for s in pos])
+        hit[name] = np.array(rows, dtype=float)  # seeds x positive sessions
+        models[name] = {
+            "recall": float(hit[name].mean()),
+            "recall_seeds": hit[name].mean(1).tolist(),
+            "fpr": float(np.mean([r["at_threshold"]["fpr"] for r in reports])),
+        }
+    members = [np.array([i for i, g in enumerate(groups) if g == n]) for n in sorted(set(groups))]
+    rng = np.random.default_rng(seed)
+    boot: dict[str, list[float]] = {c: [] for c in contrasts}
+    for _ in range(n_boot):
+        idx = np.concatenate([members[i] for i in rng.integers(len(members), size=len(members))])
+        means = {a: m[rng.integers(len(m), size=len(m))][:, idx].mean() for a, m in hit.items()}
+        for c, weights in contrasts.items():
+            boot[c].append(sum(w * means[a] for a, w in weights.items()))
+    out: dict[str, Any] = {"models": models, "contrasts": {}}
+    for c, weights in contrasts.items():
+        per = sum(w * hit[a].mean(0) for a, w in weights.items())
+        lo, hi = np.percentile(boot[c], [2.5, 97.5])
+        out["contrasts"][c] = {
+            "value": float(per.mean()),
+            "ci": [float(lo), float(hi)],
+            "p_value": _sign_flip_p(np.array([per[i].sum() for i in members]), rng),
+        }
+    return _clean(out)

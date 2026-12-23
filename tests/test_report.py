@@ -5,6 +5,7 @@ import pytest
 
 from ddplab.agent_trace.report import (
     aggregate_sessions,
+    compare_contrasts,
     compare_reports,
     compare_seeds,
     pool_reports,
@@ -108,3 +109,17 @@ def test_compare_seeds_refuses_different_sessions():
     other = summarize([("x", 1, 0.9, "agent", "t"), ("z", 0, 0.1, "ci", "j")], n_boot=0)
     with pytest.raises(ValueError, match="different sessions"):
         compare_seeds([_seeded(1, 1)], [other], n_boot=10)
+
+
+def test_compare_contrasts_measures_how_much_a_gap_closes():
+    arms = {"a": [_seeded(6, 2)] * 2, "b": [_seeded(0, 2)] * 2, "b_fixed": [_seeded(4, 3)] * 2}
+    r = compare_contrasts(
+        arms, {"gap": {"a": 1, "b": -1}, "closed": {"b_fixed": 1, "b": -1}}, n_boot=300
+    )
+    json.dumps(r)
+    assert math.isclose(r["contrasts"]["gap"]["value"], 6 / 8)
+    assert math.isclose(r["contrasts"]["closed"]["value"], 4 / 8)
+    assert math.isclose(r["contrasts"]["closed"]["p_value"], 2 / 2**4)
+    assert math.isclose(r["models"]["b_fixed"]["fpr"], 3 / 20)
+    lo, hi = r["contrasts"]["closed"]["ci"]
+    assert 0 < lo < 4 / 8 < hi < 1
