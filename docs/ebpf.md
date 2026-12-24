@@ -69,6 +69,7 @@ An agent collected in autonomous mode must not run as you: it could reuse the su
 - `/etc/wsl.conf` `[automount] options = "umask=077"`: `/mnt/c` and `/mnt/d` are private to `pdang`, so `ddpwork` can neither read nor write Windows files.
 - The agent logs in as `ddpwork` (`sudo -iu ddpwork`, then `claude`). Credentials live in `/home/ddpwork/.claude`.
 - Claude Code is installed system-wide at a pinned version (`npm install -g @anthropic-ai/claude-code@<version>` as root) with the auto-updater off in `/etc/claude-code/managed-settings.json`, so every run uses the same agent version and no update attempts appear in traces.
+- OpenCode is installed the same way (`opencode-ai@1.19.6`). `/etc/opencode/opencode.json` turns off its updater and session sharing and sets `model` and `small_model` (session titles) to `opencode/deepseek-v4.1-flash-free`, so no request goes to another free model: some of those train on what they receive. It uses no account, key or payment.
 
 `collect --as-user ddpwork` launches `sudo -n -H -u ddpwork env -C <workdir> <cmd>`. Every session therefore starts with `sudo` and `env` execs plus a few hundred `sudo` file opens and unix-socket connects, identically in both classes. On `--timeout` the collector sends SIGTERM through sudo, then kills everything `ddpwork` still runs, so a timed-out agent cannot keep running. Do not use `ddpwork` interactively while collecting for the same reason.
 

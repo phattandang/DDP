@@ -39,7 +39,7 @@ from ddplab.agent_trace.schema import Event
 from ddplab.agent_trace.tokenization import _exec_name
 
 EXTRACTOR_VERSION = 1
-AGENT_PROGRAMS = frozenset({"claude", "codex"})
+AGENT_PROGRAMS = frozenset({"claude", "codex", "opencode"})
 SHELLS = frozenset({"bash", "zsh", "fish"})
 HISTORY_FILES = (".bash_history", ".zsh_history", ".local/share/fish/fish_history")
 HEADER = "#ddp-organic"

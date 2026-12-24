@@ -18,6 +18,19 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-23 third agent: OpenCode as the clean test of the neutral view (fixed before collecting)
+- Question: do the models trained on one agent under mask `neutral` detect an agent nobody looked at when that view was built?
+- Agent: OpenCode 1.19.6 (Bun binary, installed system-wide and pinned) on `opencode/deepseek-v4.1-flash-free`, a free model that needs no account. So both the program and the model's vendor are new. OpenCode's docs say that model's provider keeps no data and does not train on it; the tasks are made-up repositories.
+- Seen before fixing this: one practice run of `fix_tests_pyutils`, not traced. Exit 0, 17 s, tests pass, 4 tool calls (all bash) in 5 turns plus a title request, no limit hit, cost 0. It is not part of the data.
+- View: `neutral` as it is, plus OpenCode's program name (`OPENCODE_NAMES`), chosen from its package and not from a trace. Nothing else is added, including the work-tree agent config idea of 2026-12-14. Names that turn up in its traces stay in, and are reported.
+- Collection: `agent-trace run-matrix --out data/raw/v1_opencode --include-agents --only '^(?!agent_(claude|codex)_)'`: the 10 agent tasks x 3 and 3 fresh runs of the 52 benign workloads, 186 runs in shuffled rounds. `ddp-harvest` and `ddp-organic` paused. No other model is substituted if this one disappears: the collection then stops and the entry says so.
+- Exclusion, fixed now: an OpenCode run whose log has no finished last turn (`"reason":"stop"`) is rejected and collected again; a failed post-check stays in. This also drops a run in which the agent really worked until the 15-minute timeout; the number rejected is reported.
+- Scoring, no training: the logged fold models, threshold 0.5, each session by a model that saw neither its workload nor its task. `cv.sh heldout v1_neutral opencode data/raw/v1_opencode K --map-group agent_opencode_=agent_claude_` (primary, Claude to OpenCode) and `cv.sh heldout v1codex_neutral opencode data/raw/v1_opencode K --map-group agent_opencode_=agent_codex_` (secondary, Codex to OpenCode). Scored once, after all 186 runs are in.
+- Reported: recall (Wilson 95%, and by task), FPR on the fresh benign runs (group bootstrap) overall and per category, precision at 1% prevalence, McNemar against the process-count rule fitted on the same training runs, post-check pass rate, out-of-vocabulary share.
+- Reading, fixed now, as for Codex: a direction "transfers" if recall is at least 0.8 with FPR at most 0.10. 30 runs of 10 tasks give a wide interval, so passing or failing by a run or two is reported as undecided by the interval, not as a clear result.
+- Whether pretraining also hurts on this agent is a separate question that needs GPU time. If it is asked, it uses the recipe of the comparison below unchanged.
+- Limits known now: agent and model change together, so a miss cannot be blamed on either; same machine and same tasks; if a request limit spreads the collection over days, agent and benign runs still share each round.
+
 ### 2026-12-23 why did pretraining hurt? Mostly not for the reason given (design fixed before running)
 - Question: is the explanation in the entry below true? It has two parts. (1) The pretrained model fits faster. (2) It misses Codex because it relies on `open:home_other`, a habit of Claude Code.
 - Part 1, from the logs of the finished run: training loss is lower from the pretrained weights in 50 of 50 Claude-trained pairs after epochs 1 to 5, and in 49 of 50 after epoch 10. True. Whether fitting more is what loses Codex is a separate claim, tested by (c).

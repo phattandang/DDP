@@ -39,7 +39,7 @@ _HOST_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "anthropic.com", "claude.ai", "openai.com", "chatgpt.com", "openai.azure.com",
         "generativelanguage.googleapis.com", "aiplatform.googleapis.com", "openrouter.ai",
         "mistral.ai", "deepseek.com", "groq.com", "together.xyz", "x.ai", "cohere.com",
-        "cohere.ai",
+        "cohere.ai", "opencode.ai",
     )),
     ("pkg", (
         "pypi.org", "pythonhosted.org", "npmjs.org", "npmjs.com", "yarnpkg.com", "crates.io",

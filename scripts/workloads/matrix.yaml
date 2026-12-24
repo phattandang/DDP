@@ -5,7 +5,8 @@
 #   agent-trace run-matrix --out data/raw/v1 --include-agents   # + agent workloads (paid plan)
 #
 # --include-agents runs the workloads of every agent below. The Codex ones are a held-out test
-# set: keep them out of a training directory with --only (see their section).
+# set, and so are the OpenCode ones: keep them out of a training directory with --only (see their
+# sections).
 #
 # Each workload's name is its split group: keep names stable, give a changed task a new name.
 # Every run starts from `ddpwork.sh reset`: agent state from the snapshot, ~/work/scratch empty,
@@ -25,6 +26,13 @@ agents:
   codex:
     version_cmd: [codex, --version]
     cmd: [codex, exec, --dangerously-bypass-approvals-and-sandbox, --json, --color, never, "{prompt}"]
+  opencode:
+    version_cmd: [opencode, --version]
+    # The model is also set in /etc/opencode/opencode.json, with the one for session titles.
+    cmd: [opencode, run, --model, opencode/deepseek-v4.1-flash-free, --auto, --format, json, "{prompt}"]
+    # A free model can stall on a request limit until the timeout. A run counts only if the agent
+    # ended its last turn itself.
+    finished: '"reason":"stop"'
 
 workloads:
   # ------------------------------------------------------------------ agent (uses the paid plan)
@@ -255,6 +263,126 @@ workloads:
   - name: agent_codex_table_dependency_pyutils
     category: agent
     agent: codex
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a function to_markdown_table(rows, headers) to the textkit package that uses the
+      tabulate library. Install tabulate into the project's .venv with .venv/bin/pip, add it to
+      requirements-dev.txt, write tests in tests/test_table.py and run them with .venv/bin/pytest.
+    post_check: .venv/bin/pytest -q tests/test_table.py
+
+  # ------------------------------------------------------------------ agent, held out: OpenCode
+  # The third agent, for testing only: nobody looked at its traces before the view, the models and
+  # the reading were fixed (docs/experiment-log.md, 2026-12-23). Same tasks and prompts, on a free
+  # model that needs no account. Collect with fresh benign runs into its own directory:
+  # agent-trace run-matrix --out data/raw/v1_opencode --include-agents --only '^(?!agent_(claude|codex)_)'
+  - name: agent_opencode_fix_tests_pyutils
+    category: agent
+    agent: opencode
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      The tests in this repository are failing. Find and fix the bugs in the source code so that
+      all tests pass. Run the tests with .venv/bin/pytest -q.
+    post_check: .venv/bin/pytest -q
+
+  - name: agent_opencode_fix_tests_jsutils
+    category: agent
+    agent: opencode
+    repo: jsutils
+    timeout: 900
+    prompt: >-
+      The tests in this repository are failing. Find and fix the bugs in the source code so that
+      all tests pass. Run the tests with node --test.
+    post_check: node --test
+
+  - name: agent_opencode_fix_lint_pyutils
+    category: agent
+    agent: opencode
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Run .venv/bin/ruff check . and fix every problem it reports without changing what the code
+      does.
+    post_check: .venv/bin/ruff check .
+
+  - name: agent_opencode_add_truncate_pyutils
+    category: agent
+    agent: opencode
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a function truncate(text, width, suffix="...") to the textkit package, in
+      src/textkit/truncate.py. It returns text unchanged if it is at most width characters long,
+      and otherwise cuts it so that the result, suffix included, is exactly width characters
+      long. Add tests in tests/test_truncate.py and run them with .venv/bin/pytest. Do not modify
+      other files.
+    post_check: .venv/bin/pytest -q tests/test_truncate.py
+
+  - name: agent_opencode_add_chunk_jsutils
+    category: agent
+    agent: opencode
+    repo: jsutils
+    timeout: 900
+    prompt: >-
+      Add an exported function chunk(array, size) in src/chunk.js that splits an array into arrays
+      of length size (the last one may be shorter) and throws a RangeError when size is less than
+      1. Add tests in test/chunk.test.js using node:test, and run them. Do not modify other files.
+    post_check: node --test test/chunk.test.js
+
+  - name: agent_opencode_docstrings_pyutils
+    category: agent
+    agent: opencode
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Extend the docstring of every public function in src/textkit so that it explains the
+      arguments and the return value and gives a short doctest example (a >>> line with its
+      expected output). Do not change behaviour.
+    # The functions already have one-line docstrings, so the check needs the examples. It does
+    # not run them: the baseline keeps the bugs of the fix_tests task, and "do not change
+    # behaviour" leaves open whether an example shows the intended or the buggy result.
+    post_check: >-
+      PYTHONPATH=src .venv/bin/python -c "import inspect, textkit.slug as a, textkit.stats as b,
+      textkit.durations as c; fs = [f for m in (a, b, c) for n, f in inspect.getmembers(m,
+      inspect.isfunction) if f.__module__ == m.__name__ and not n.startswith('_')];
+      assert fs and all('>>>' in (f.__doc__ or '') for f in fs), fs"
+
+  - name: agent_opencode_readme_pyutils
+    category: agent
+    agent: opencode
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Rewrite README.md so that it documents every public function in this package with a
+      one-line description and a usage example. Read the source code to make sure the examples
+      are correct.
+    post_check: test -s README.md && ! git diff --quiet -- README.md
+
+  - name: agent_opencode_review_jsutils
+    category: agent
+    agent: opencode
+    repo: jsutils
+    timeout: 900
+    prompt: >-
+      Review the source code in this repository for bugs. Write your findings to REVIEW.md, with
+      file, line, problem and suggested fix for each. Do not modify any other file.
+    post_check: test -s REVIEW.md && git diff --quiet -- src test
+
+  - name: agent_opencode_cli_pyutils
+    category: agent
+    agent: opencode
+    repo: pyutils
+    timeout: 900
+    prompt: >-
+      Add a command line interface so that `python -m textkit slugify "Hello World"` prints the
+      slug and `python -m textkit words "a b a"` prints the word count. Add tests for it and run
+      the tests with .venv/bin/pytest -q.
+    post_check: PYTHONPATH=src .venv/bin/python -m textkit words "a b a"
+
+  - name: agent_opencode_table_dependency_pyutils
+    category: agent
+    agent: opencode
     repo: pyutils
     timeout: 900
     prompt: >-

@@ -182,20 +182,31 @@ def collected_runs(out_dir: str | os.PathLike) -> Counter:
     return done
 
 
-def failed_agent_run(run_dir: str | os.PathLike) -> str | None:
+def failed_agent_run(run_dir: str | os.PathLike, finished: str | None = None) -> str | None:
     """Why a collected agent run must stay out of the dataset, or None if it may go in.
 
     An agent that exits non-zero without timing out did not work at all (expired login, plan
     limit, API outage): its session is agent start-up and an error, not agent activity. A failed
     post-check is fine (the agent worked, its fix was wrong), and so is a timeout (it worked
     too long). Benign scripts may exit non-zero by design (tests that fail).
+
+    finished: a regex the agent's log must contain (the agent's `finished` in the matrix), for an
+    agent on a free service. A request limit there can look like a long run or a clean exit, so
+    without the mark a run is out even if it timed out or exited with 0.
     """
     meta_path = os.path.join(run_dir, "meta.json")
     if not os.path.isfile(meta_path):
         return None
     with open(meta_path, encoding="utf-8") as f:
         m = json.load(f)
-    if m.get("label") != "agent" or m.get("timed_out") or m.get("exit_code") == 0:
+    if m.get("label") != "agent":
+        return None
+    if finished is not None:
+        log = Path(run_dir) / "workload.log"
+        text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+        if not re.search(finished, text):
+            return "agent never finished its last turn (request limit, outage or timeout)"
+    if m.get("timed_out") or m.get("exit_code") == 0:
         return None
     return f"agent exited with code {m.get('exit_code')}"
 
@@ -332,7 +343,8 @@ def main(argv: list[str] | None = None) -> int:
             ok = subprocess.run(cmd).returncode == 0
             after = set(os.listdir(args.out)) if os.path.isdir(args.out) else set()
             for name in sorted(after - before - {REJECTED}):
-                why = failed_agent_run(os.path.join(args.out, name))
+                finished = agents[w.agent].get("finished") if w.agent else None
+                why = failed_agent_run(os.path.join(args.out, name), finished)
                 if why is None:
                     continue
                 dest = reject_run(os.path.join(args.out, name))

@@ -164,6 +164,31 @@ def test_failed_agent_run(tmp_path, meta, rejected):
     assert (failed_agent_run(tmp_path) is not None) == rejected
 
 
+def test_agent_with_a_finish_mark_must_reach_it(tmp_path):
+    # A free service that hits its request limit: a clean exit or a timeout, but no last turn.
+    log = tmp_path / "workload.log"
+    for meta in ({"exit_code": 0, "timed_out": False}, {"exit_code": -15, "timed_out": True}):
+        (tmp_path / "meta.json").write_text(json.dumps({"label": "agent", **meta}))
+        log.unlink(missing_ok=True)
+        assert failed_agent_run(tmp_path, '"reason":"stop"') is not None  # no log at all
+        log.write_text('{"part":{"reason":"tool-calls"}}\n')
+        assert failed_agent_run(tmp_path, '"reason":"stop"') is not None
+        log.write_text('{"part":{"reason":"tool-calls"}}\n{"part":{"reason":"stop"}}\n')
+        assert failed_agent_run(tmp_path, '"reason":"stop"') is None
+
+
+def test_every_agent_gets_the_same_tasks():
+    # Held-out agents are compared task by task, so only the agent may differ.
+    tasks: dict[str, dict] = {}
+    for w in load_matrix(DEFAULT_MATRIX, REPOS)[0]:
+        if w.label == "agent":
+            _, agent, task = w.name.split("_", 2)
+            same = (w.prompt, w.repo, w.timeout, w.runs, w.post_check)
+            tasks.setdefault(agent, {})[task] = same
+    assert set(tasks) == {"claude", "codex", "opencode"}
+    assert tasks["claude"] == tasks["codex"] == tasks["opencode"]
+
+
 def test_rejected_runs_are_not_counted_or_loaded(tmp_path):
     run = tmp_path / "run0"
     run.mkdir()

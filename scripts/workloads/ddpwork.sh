@@ -55,7 +55,7 @@ venv_ok() {
 }
 
 agent_running() {
-  pgrep -u "$WU" -x 'claude|codex' || true
+  pgrep -u "$WU" -x 'claude|codex|opencode' || true
 }
 
 cmd_setup() {

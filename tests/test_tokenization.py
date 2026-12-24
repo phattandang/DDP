@@ -189,6 +189,18 @@ def test_neutral_mask_hides_both_agents_vendor_and_program():
     assert comms == ["node", "libuv-worker", "node", "node-mainthread", "node", "node"]
 
 
+def test_neutral_mask_hides_opencode():
+    events = [
+        Event(1, "exec", 10, 10, "opencode", "/usr/local/bin/opencode"),
+        Event(2, "open", 10, 11, "Bun Pool 2", "/home/u/.local/share/opencode/opencode.db"),
+        Event(3, "connect", 10, 12, "HTTP Client", "inet:104.18.1.1:443", "opencode.ai"),
+        Event(4, "open", 10, 10, "opencode", "/etc/opencode/opencode.json"),
+    ]
+    toks, comms, _ = session_streams(events, mask="neutral")
+    assert toks == ["exec:node", "open:home_other", "connect:https:public", "open:etc"]
+    assert comms == ["node", "libuv-worker", "node-mainthread", "node"]
+
+
 def test_identity_and_launch_keep_codex_names_and_vendor_classes():
     # The logged held-out test (2026-12-14) used these tokens; neutral must not change them.
     toks, comms, _ = session_streams(_codex_like(), mask="launch")

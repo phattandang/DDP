@@ -27,6 +27,7 @@ Masks hide what a classifier should not be allowed to use, to test what it learn
               with every process they start (Codex probes the OS at startup).
             Chosen after the Codex held-out test (docs/experiment-log.md, 2026-12-14) from the
             tokens that identified each agent, so Codex is not a clean test of this view.
+            OpenCode is: only its program name was added (OPENCODE_NAMES), before it was traced.
 """
 
 from __future__ import annotations
@@ -81,6 +82,11 @@ CODEX_NAMES = {
     "codex-code-mode-host": "node",
 }
 
+# OpenCode's own names, renamed only by the neutral mask. Fixed before any of its traces was
+# looked at, from its package alone: one binary (opencode.exe, linked as opencode) built with Bun,
+# whose threads IDENTITY_NAMES already covers.
+OPENCODE_NAMES = {"opencode": "node", "opencode.exe": "node"}
+
 # How commands are started: helpers run by a login shell's profile scripts, and env.
 LAUNCH_PROGRAMS = frozenset({"locale-check", "locale", "env"})
 LOGIN_HOME_FILES = frozenset({".bash_profile", ".bash_login", ".profile"})
@@ -126,7 +132,7 @@ def mask_name(name: str, mask: str = "none") -> str:
     if mask == "none":
         return name
     if mask == "neutral":
-        name = CODEX_NAMES.get(name, name)
+        name = CODEX_NAMES.get(name, OPENCODE_NAMES.get(name, name))
     return IDENTITY_NAMES.get(name, name)
 
 
