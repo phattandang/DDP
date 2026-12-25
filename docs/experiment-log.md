@@ -18,6 +18,22 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 
 ## Entries
 
+### 2026-12-25 train on two agents, test on the third (design fixed before training)
+- Question: does a detector trained on two agents catch an unseen third one better than detectors trained on one agent, and does it beat a simple rule?
+- Rotations: Claude+Codex to OpenCode, Claude+OpenCode to Codex, Codex+OpenCode to Claude. Arms: `two` trains on both other collections (372 sessions before splitting), `one` on a single one (186), for each of the two others; its recall and FPR are averaged over the two, because nobody knows in advance which agent would have been the better teacher.
+- Data: `v1`, `v1_codex`, `v1_opencode`; each has 10 agent tasks and 52 benign workloads x 3. View `neutral`, unchanged. Group 5-fold by workload, seed 0 for the folds: the same folds as in all earlier entries, for every training set, with a task held out for every agent at once. Every session is scored by a model that saw neither its agent (if it is an agent run), nor its workload, nor its task. Vocabulary from each training split only.
+- Recipe: `configs/agent_trace/baseline.yaml` unchanged, one process per model, no AMP. `two` has twice the data at 10 epochs, so also twice the steps.
+- Seeds: 10 training seeds (0-9): 150 `two` and 150 `one` models. Each `one` model is scored on both agents it did not see. If the GPU limit cuts the run short, only whole seeds count.
+- Primary outcome: recall on the unseen agent at threshold 0.5, `two` minus `one`, averaged over the three rotations. Two agents "help" if its 95% CI is above 0 and the mean FPR is at most 0.02 higher. If recall and FPR both rise by more than that, it is a shift of the threshold unless the CI of the PR-AUC difference is above 0 too. "Hurts" is the mirror image. Anything else is "no difference shown".
+- Second, the bar for each rotation, as before: recall at least 0.8 with FPR at most 0.10, means over seeds. The detector "transfers to unseen agents" only if all three rotations meet it; a CI that crosses the bar is said so.
+- Third, against the rules, fitted on the same two collections and folds: recall minus FPR, averaged over the rotations. The model beats a rule if the 95% CI of the difference is above 0. The process count is the main rule, as in earlier entries; it "beats the simple rules" only if it beats all four.
+- Statistics: `report.compare_rotations`. The agents share their tasks and the collections their benign workloads, so a workload is one unit over all rotations (10 agent tasks, 52 benign workloads). CIs resample workloads and seeds, p-values flip whole workloads.
+- Also reported: each single-agent direction, the range over seeds, FPR per category, precision at 1%, which workloads fail.
+- Checked before training: the one-agent datasets rebuilt with the new code equal the logged ones (folds in all 5, data in fold 0); held-out tasks are held out for every agent; each of the 9 tests covers its 186 sessions once. Bundle `bdfabf702e11`, no private strings. The pipeline was tried on cut-down copies (first 16 events of a window, 8 training windows, one epoch); it printed scores on those, which mean nothing and changed nothing here.
+- Known limits, before training: these sessions have been scored before (OpenCode once, Codex often), so this compares recipes and is not a first look at an unseen agent. `two` differs from `one` in agent diversity and in the amount of data; a gain does not say which. Three agents, 10 shared tasks, one machine.
+- No other recipe, view or threshold will be tried on these sessions if the result disappoints.
+- Runs: Kaggle, 2x T4, one private dataset with the encoded sessions of all three collections, at most 1 GPU-hour (approved by the owner). No model starts after 55 minutes.
+
 ### 2026-12-23 third agent: OpenCode as the clean test of the neutral view (fixed before collecting)
 - Question: do the models trained on one agent under mask `neutral` detect an agent nobody looked at when that view was built?
 - Agent: OpenCode 1.19.6 (Bun binary, installed system-wide and pinned) on `opencode/deepseek-v4.1-flash-free`, a free model that needs no account. So both the program and the model's vendor are new. OpenCode's docs say that model's provider keeps no data and does not train on it; the tasks are made-up repositories.

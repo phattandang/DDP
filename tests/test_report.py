@@ -7,6 +7,7 @@ from ddplab.agent_trace.report import (
     aggregate_sessions,
     compare_contrasts,
     compare_reports,
+    compare_rotations,
     compare_seeds,
     pool_reports,
     summarize,
@@ -123,3 +124,40 @@ def test_compare_contrasts_measures_how_much_a_gap_closes():
     assert math.isclose(r["models"]["b_fixed"]["fpr"], 3 / 20)
     lo, hi = r["contrasts"]["closed"]["ci"]
     assert 0 < lo < 4 / 8 < hi < 1
+
+
+def _on(agent, caught_tasks, flagged_jobs):
+    """_seeded as a report on one agent's collection: its own session ids and task names."""
+    r = _seeded(caught_tasks, flagged_jobs)
+    for s in r["sessions"]:
+        s["sid"] = f"{agent}_{s['sid']}"
+        s["group"] = s["group"].replace("task", f"agent_{agent}_")
+    return r
+
+
+def test_compare_rotations_counts_a_task_once_over_all_agents():
+    names = ("x", "y", "z")
+    group_map = {f"agent_{a}_": "agent_" for a in names}
+    # x and y: 4 more tasks caught by the new recipe; z: no change. Old averages two recipes.
+    old = {a: [[_on(a, 2, 3)] * 2, [_on(a, 4, 5)] * 2] for a in names}
+    new = {a: [[_on(a, 3 if a == "z" else 7, 4)] * 2] for a in names}
+    r = compare_rotations(old, new, group_map, n_boot=200)
+    json.dumps(r)
+    assert math.isclose(r["agents"]["x"]["recall"]["old"], 3 / 8)
+    assert math.isclose(r["agents"]["x"]["recall"]["diff"], 4 / 8)
+    mean = r["agents"]["mean"]
+    assert math.isclose(mean["recall"]["diff"], 8 / 24)
+    assert math.isclose(mean["fpr"]["diff"], 0, abs_tol=1e-12)
+    assert math.isclose(mean["youden"]["diff"], 8 / 24)
+    # tasks 2 to 6 change, all for the better: 5 units, although they are 10 agent-task pairs
+    assert math.isclose(mean["recall"]["p_value"], 2 / 2**5)
+    lo, hi = mean["recall"]["ci"]
+    assert 0 < lo < 8 / 24 < hi
+
+
+def test_compare_rotations_needs_the_same_workloads_everywhere():
+    old = {a: [[_on(a, 2, 3)]] for a in ("x", "y")}
+    with pytest.raises(ValueError, match="other workloads"):  # tasks not joined over agents
+        compare_rotations(old, old, None, n_boot=5)
+    with pytest.raises(ValueError, match="different sessions"):
+        compare_rotations(old, {"x": old["y"], "y": old["y"]}, None, n_boot=5)

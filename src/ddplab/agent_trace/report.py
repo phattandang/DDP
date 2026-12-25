@@ -15,6 +15,8 @@ import numpy as np
 
 from ddplab import metrics as M
 
+METRICS = ("recall", "fpr", "youden", "pr_auc")  # of compare_rotations
+
 
 def aggregate_sessions(rows: list[tuple], agg: str = "mean") -> list[dict[str, Any]]:
     """Collapse window-level rows to one row per session (windows overlap, sessions are the unit)."""
@@ -269,4 +271,118 @@ def compare_contrasts(
             "ci": [float(lo), float(hi)],
             "p_value": _sign_flip_p(np.array([per[i].sum() for i in members]), rng),
         }
+    return _clean(out)
+
+
+def compare_rotations(
+    old: dict[str, list[list[dict[str, Any]]]],
+    new: dict[str, list[list[dict[str, Any]]]],
+    group_map: dict[str, str] | None = None,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Compare two ways of training a detector over several held-out agents.
+
+    old and new map each held-out agent to one or more recipes (averaged: e.g. the models of two
+    different single agents), each a list of pooled reports, one per training seed.
+
+    All agents get the same tasks and all collections the same benign workloads, so a workload is
+    one unit across agents, not one per agent: a draw of the bootstrap picks workloads (renamed by
+    group_map) and seeds once and uses them everywhere, and p-values flip whole workloads.
+    youden is recall minus FPR, a single number to compare detectors that trade the two.
+    """
+    from ddplab.agent_trace.prepare import map_group
+
+    if set(old) != set(new):
+        raise ValueError("old and new hold out different agents")
+    names = sorted(old)
+    data: dict[str, dict[str, Any]] = {}
+    units: dict[int, list[str]] = {}
+    for agent in names:
+        base = None
+        arrays: dict[str, list[np.ndarray]] = {}
+        for arm, recipes in (("old", old[agent]), ("new", new[agent])):
+            arrays[arm] = []
+            for reports in recipes:
+                rows = []
+                for r in reports:
+                    ses = sorted(r["sessions"], key=lambda s: s["sid"])
+                    keys = [(s["sid"], s["y"], map_group(s["group"], group_map)) for s in ses]
+                    base = base or keys
+                    if keys != base:
+                        raise ValueError(f"the reports on {agent} cover different sessions")
+                    # shift by the threshold so that one cut, 0, serves every report
+                    rows.append([s["score"] - r["threshold"] for s in ses])
+                arrays[arm].append(np.array(rows))
+        y = np.array([k[1] for k in base])
+        members = {}
+        for lab in (1, 0):
+            gs = sorted({g for _, label, g in base if label == lab})
+            if units.setdefault(lab, gs) != gs:
+                raise ValueError(f"{agent} was tested on other workloads than {names[0]}")
+            members[lab] = [
+                np.array([i for i, k in enumerate(base) if k[1] == lab and k[2] == g]) for g in gs
+            ]
+        data[agent] = {"y": y, "members": members, **arrays}
+
+    def measure(d: dict, arm: str, idx: dict[int, np.ndarray], seeds: np.ndarray | None) -> dict:
+        both = np.concatenate([idx[1], idx[0]])
+        got = []
+        for m in d[arm]:
+            m = m if seeds is None else m[seeds % len(m)]
+            recall, fpr = (float((m[:, idx[lab]] >= 0).mean()) for lab in (1, 0))
+            ap = float(np.mean([M.average_precision(d["y"][both], row[both]) for row in m]))
+            got.append([recall, fpr, recall - fpr, ap])
+        return dict(zip(METRICS, np.mean(got, axis=0).tolist(), strict=True))
+
+    def diffs(pick: dict[int, np.ndarray] | None, seeds: dict[str, np.ndarray | None]) -> dict:
+        out = {}
+        for agent, d in data.items():
+            idx = {
+                lab: np.concatenate([gs[i] for i in (range(len(gs)) if pick is None else pick[lab])])
+                for lab, gs in d["members"].items()
+            }
+            out[agent] = {arm: measure(d, arm, idx, seeds[arm]) for arm in ("old", "new")}
+        out["mean"] = {
+            arm: {m: float(np.mean([out[a][arm][m] for a in names])) for m in METRICS}
+            for arm in ("old", "new")
+        }
+        return out
+
+    rng = np.random.default_rng(seed)
+    n_seeds = {arm: max(len(m) for d in data.values() for m in d[arm]) for arm in ("old", "new")}
+    point = diffs(None, {"old": None, "new": None})
+    boot: dict[tuple[str, str, str], list[float]] = {}
+    for _ in range(n_boot):
+        pick = {lab: rng.integers(len(gs), size=len(gs)) for lab, gs in units.items()}
+        seeds = {arm: rng.integers(n, size=n) for arm, n in n_seeds.items()}
+        for agent, arms in diffs(pick, seeds).items():
+            for m in METRICS:
+                for kind, v in (("old", arms["old"][m]), ("new", arms["new"][m]),
+                                ("diff", arms["new"][m] - arms["old"][m])):  # fmt: skip
+                    boot.setdefault((agent, m, kind), []).append(v)
+
+    def ci(*key: str) -> list[float]:
+        return [float(v) for v in np.percentile(boot[key], [2.5, 97.5])]
+
+    out: dict[str, Any] = {"n_seeds": n_seeds, "n_boot": n_boot, "agents": {}}
+    for agent, arms in point.items():
+        out["agents"][agent] = {
+            m: {"old": arms["old"][m], "old_ci": ci(agent, m, "old"),
+                "new": arms["new"][m], "new_ci": ci(agent, m, "new"),
+                "diff": arms["new"][m] - arms["old"][m], "ci": ci(agent, m, "diff")}
+            for m in METRICS
+        }  # fmt: skip
+    # p-values: one effect per workload, summed over its runs and averaged over the agents
+    effect: dict[str, dict[int, np.ndarray]] = {}
+    for agent, d in data.items():
+        hit = {arm: np.mean([(m >= 0).mean(0) for m in d[arm]], axis=0) for arm in ("old", "new")}
+        change = hit["new"] - hit["old"]
+        effect[agent] = {
+            lab: np.array([change[i].mean() for i in gs]) for lab, gs in d["members"].items()
+        }
+    effect["mean"] = {lab: np.mean([effect[a][lab] for a in names], axis=0) for lab in (1, 0)}
+    for agent, e in effect.items():
+        for m, lab in (("recall", 1), ("fpr", 0)):
+            out["agents"][agent][m]["p_value"] = _sign_flip_p(e[lab], rng)
     return _clean(out)

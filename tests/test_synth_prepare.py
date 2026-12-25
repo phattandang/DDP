@@ -97,3 +97,38 @@ def test_permuted_labels_keep_one_label_per_group():
     new = permuted_labels(groups, labels, seed=0)
     assert new[0] == new[1] and new[3] == new[4]
     assert sorted({g: y for g, y in zip(groups, new, strict=True)}.values()) == [0, 0, 1, 1]
+
+
+def _rename_agent(raw, agent):
+    """Give a synthetic collection's agent workloads an agent's name, and its runs their own ids."""
+    for run in sorted(raw.iterdir()):
+        meta = json.loads((run / "meta.json").read_text())
+        meta["run_id"] = f"{agent}_{meta['run_id']}"
+        if meta["label"] == "agent":
+            meta["workload"] = f"agent_{agent}_{meta['workload']}"
+        (run / "meta.json").write_text(json.dumps(meta))
+
+
+def test_two_agents_share_folds_with_one_and_hold_out_whole_tasks(tmp_path):
+    raws = []
+    for seed, agent in enumerate(("a", "b", "c")):
+        raws.append(tmp_path / agent)
+        generate(str(raws[-1]), n_workloads=3, runs_per_workload=2, seed=seed)
+        _rename_agent(raws[-1], agent)
+    group_map = {f"agent_{x}_": "agent_" for x in "abc"}
+    kw = {"max_len": 128, "stride": 64, "n_folds": 3, "fold": 1, "group_map": group_map}
+
+    def groups(d):
+        pairs = json.loads((tmp_path / d / "splits.json").read_text())
+        return {k: {g for _, g in v} for k, v in pairs.items()}
+
+    build_dataset(str(raws[0]), str(tmp_path / "one"), **kw)
+    m = build_dataset([str(r) for r in raws[:2]], str(tmp_path / "two"), **kw)
+    assert m["n_sessions"] == 60
+    assert groups("one") == groups("two")  # so models of one and of two agents pair up
+    h = build_heldout(str(raws[2]), str(tmp_path / "held"), str(tmp_path / "two"), group_map)
+    assert h["n_sessions"] == 10 and h["positives_per_split"]["test"] == 2
+    held = {map_group(g, group_map) for g in groups("held")["test"]}
+    assert held == groups("two")["test"] and not held & groups("two")["train"]
+    with pytest.raises(ValueError, match="more than one run"):
+        build_dataset([str(raws[0]), str(raws[0])], str(tmp_path / "twice"), **kw)

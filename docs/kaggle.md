@@ -44,6 +44,10 @@ python scripts/kaggle/push_kernel.py --owner NAME --name train-pretrain-neutral 
 python scripts/kaggle/push_kernel.py --owner NAME --name finetune-cv --timeout 3000 \
   --script "scripts/agent_trace/pretrain_cv.py run --jobs 4" --dataset ddp-ft-neutral \
   --processed data/processed/ft_neutral --kernel ddp-train-pretrain-neutral
+# train on two agents, test on the third: build and bundle on the laptop, upload, then
+python scripts/kaggle/push_kernel.py --owner NAME --name rotation-cv --timeout 3600 \
+  --script "scripts/agent_trace/rotation_cv.py run --jobs 4" --dataset ddp-rot-neutral \
+  --processed data/processed/rot_neutral
 kaggle kernels status NAME/ddp-gpu-smoke
 kaggle kernels output NAME/ddp-gpu-smoke -p runs/kaggle/gpu-smoke
 kaggle quota

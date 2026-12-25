@@ -92,9 +92,9 @@ def bundle(args) -> int:
     return 0
 
 
-def find_inputs(root: Path, version: str, work: Path, init: str | None) -> Path:
-    """Check every input against the bundle's hashes, lay the datasets out in work/data and
-    return the pretrained weights."""
+def unpack_bundle(root: Path, version: str, work: Path) -> dict:
+    """Check every dataset against the bundle's hashes, lay them out in work/data and return the
+    bundle's manifest."""
     manifests = [p for p in root.rglob("manifest.json") if p.is_file()]
     if len(manifests) != 1:
         raise SystemExit(f"expected one manifest.json under {root}, found {manifests}")
@@ -108,6 +108,12 @@ def find_inputs(root: Path, version: str, work: Path, init: str | None) -> Path:
         (work / "data" / name).mkdir(parents=True)
         with gzip.open(work / "data" / name / "dataset.json.gz", "wb", 1) as f:
             f.write(data)
+    return m
+
+
+def find_inputs(root: Path, version: str, work: Path, init: str | None) -> Path:
+    """Unpack the bundle and return the pretrained weights, checked against its hash."""
+    m = unpack_bundle(root, version, work)
     weights = [Path(init)] if init else [p for p in root.rglob("final.pt") if p.is_file()]
     for p in weights:
         if sha(p.read_bytes()) == m["init_sha256"]:

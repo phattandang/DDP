@@ -78,21 +78,25 @@ def apply_rule(x: float, t: float, d: int) -> int:
 
 
 def rule_reports(
-    raw_dir: str,
+    raw_dir: str | Sequence[str],
     n_folds: int = 5,
     seed: int = 0,
     n_boot: int = 1000,
     test_raw: str | None = None,
     group_map: dict[str, str] | None = None,
+    train_map: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Out-of-fold report of every rule, with the threshold each fold chose.
 
     With test_raw, each fold's rule scores the new runs whose workload (renamed by group_map,
     as in prepare.build_heldout) that fold held out, instead of raw_dir's own test fold. The
-    reports then pair up with the model's held-out reports session by session.
+    reports then pair up with the model's held-out reports session by session. raw_dir may be
+    several collections, as in prepare.build_dataset; train_map then renames their workloads, as
+    group_map does there.
     """
     sessions = load_sessions(raw_dir)
     groups, strata = split_keys(sessions, "workload")
+    groups = [map_group(g, train_map) for g in groups]
     labels = [s.y for s in sessions]
     fold_ids = group_kfold(groups, labels, n_folds=n_folds, seed=seed, strata=strata)
     tests, test_groups, test_folds = sessions, groups, fold_ids

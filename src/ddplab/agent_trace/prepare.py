@@ -14,6 +14,7 @@ import json
 import os
 import random
 from collections import Counter
+from collections.abc import Sequence
 
 from ddplab.agent_trace.schema import LABELS, Session
 from ddplab.agent_trace.sessions import find_runs, load_run, windows
@@ -23,17 +24,23 @@ from ddplab.agent_trace.tokenization import Vocab, session_streams
 MIN_EVENTS = 5
 
 
-def load_sessions(raw_dir: str) -> list[Session]:
-    """Every run under raw_dir with enough events to be a session, in a stable order."""
+def load_sessions(raw_dir: str | Sequence[str]) -> list[Session]:
+    """Every run under raw_dir (one collection or several) with enough events to be a session, in
+    a stable order. Reports identify a session by its id, so one id may not appear twice."""
     sessions: list[Session] = []
-    for run in find_runs(raw_dir):
-        s = load_run(run)
-        if len(s.events) < MIN_EVENTS:
-            print(f"[prepare] skipping {s.session_id}: only {len(s.events)} events")
-            continue
-        sessions.append(s)
-    if not sessions:
-        raise ValueError(f"no usable runs under {raw_dir}")
+    for d in [raw_dir] if isinstance(raw_dir, str) else raw_dir:
+        before = len(sessions)
+        for run in find_runs(d):
+            s = load_run(run)
+            if len(s.events) < MIN_EVENTS:
+                print(f"[prepare] skipping {s.session_id}: only {len(s.events)} events")
+                continue
+            sessions.append(s)
+        if len(sessions) == before:
+            raise ValueError(f"no usable runs under {d}")
+    twice = [i for i, n in Counter(s.session_id for s in sessions).items() if n > 1]
+    if twice:
+        raise ValueError(f"session ids in more than one run: {twice[:5]}")
     return sessions
 
 
@@ -63,7 +70,7 @@ def permuted_labels(groups: list[str], labels: list[int], seed: int) -> list[int
 
 
 def build_dataset(
-    raw_dir: str,
+    raw_dir: str | Sequence[str],
     out_dir: str,
     max_len: int = 512,
     stride: int = 256,
@@ -76,6 +83,7 @@ def build_dataset(
     fold: int = 0,
     permute_seed: int | None = None,
     vocab_from: str | None = None,
+    group_map: dict[str, str] | None = None,
 ) -> dict:
     """Build one dataset. With n_folds > 0, the split is fold `fold` of a group k-fold (test on
     it, validate on the next fold, train on the rest) instead of a single group_split. The split
@@ -85,10 +93,15 @@ def build_dataset(
     vocab_from is a pretraining dataset (pretrain.build_pretrain): the vocabulary starts with its
     tokens under the same ids, as fine-tuning from a model pretrained on it (task.init_from)
     requires, followed by the tokens only this dataset's train split has.
+
+    group_map renames workloads by prefix, as in build_heldout. With several agents in raw_dir it
+    is what keeps a task out of training: "agent_codex_" and "agent_claude_" both renamed to
+    "agent_" make the two agents' runs of one task one group, which lands in one split.
     """
     given = load_vocab(vocab_from, mask, max_len) if vocab_from else None
     sessions = load_sessions(raw_dir)
     groups, strata = split_keys(sessions, split_by)
+    groups = [map_group(g, group_map) for g in groups]
     labels = [s.y for s in sessions]
     if n_folds:
         fold_ids = group_kfold(groups, labels, n_folds=n_folds, seed=seed, strata=strata)
@@ -146,6 +159,7 @@ def build_dataset(
         "max_len": max_len,
         "stride": stride,
         "split_by": split_by,
+        "group_map": group_map or {},
         "mask": mask,
         "n_folds": n_folds,
         "fold": fold if n_folds else None,

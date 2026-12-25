@@ -79,8 +79,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seed", type=int, default=0)
 
     b = sub.add_parser("build-dataset", help="raw runs -> processed dataset")
-    b.add_argument("--raw", required=True)
+    b.add_argument("--raw", required=True, nargs="+", help="one collection or several")
     b.add_argument("--out", required=True)
+    b.add_argument("--map-group", action="append", default=[], metavar="OLD=NEW",
+                   help="rename workloads by prefix, e.g. to join the agents' runs of one task")
     b.add_argument("--max-len", type=int, default=512)
     b.add_argument("--stride", type=int, default=256)
     b.add_argument("--min-freq", type=int, default=2)
@@ -185,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
             fold=args.fold,
             permute_seed=args.permute_seed,
             vocab_from=args.vocab_from,
+            group_map=_group_map(args.map_group),
         )
         print(json.dumps(manifest, indent=2))
         return 0
