@@ -36,14 +36,15 @@ AGENTS = tuple(RAW)
 TRAIN_SETS = tuple(c for n in (1, 2) for c in combinations(AGENTS, n))
 GROUP_MAP = {f"agent_{a}_": "agent_" for a in AGENTS}
 MASK = "neutral"
+SEP = "_and_"  # in file names: Kaggle drops characters like "+" from them
 
 
 def train_name(agents: tuple[str, ...], fold: int) -> str:
-    return f"rot_{'+'.join(agents)}_f{fold}"
+    return f"rot_{SEP.join(agents)}_f{fold}"
 
 
 def test_name(agents: tuple[str, ...], test: str, fold: int) -> str:
-    return f"rot_{'+'.join(agents)}_on_{test}_f{fold}"
+    return f"rot_{SEP.join(agents)}_on_{test}_f{fold}"
 
 
 def unseen(agents: tuple[str, ...]) -> list[str]:
@@ -89,6 +90,8 @@ def bundle(args) -> int:
     names += [test_name(t, a, k) for t in TRAIN_SETS for a in unseen(t) for k in range(N_FOLDS)]
     files, versions = {}, {}
     for name in names:
+        if not re.fullmatch(r"\w+", name):
+            raise SystemExit(f"Kaggle may rename {name}")
         src = Path(args.cv, name)
         manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
         versions[name] = manifest["dataset_version"]
@@ -112,7 +115,7 @@ def one_model(job: dict) -> str:
     from ddplab.config import load_config
 
     agents, fold, data = job["agents"], job["fold"], Path(job["data"])
-    out = Path(job["out"], f"{'+'.join(agents)}_s{job['seed']}_f{fold}")
+    out = Path(job["out"], f"{SEP.join(agents)}_s{job['seed']}_f{fold}")
     base = [f"train.seed={job['seed']}", "eval.n_boot=0", "train.log_every=0", *job["overrides"]]
 
     def cfg(name: str, out_dir: Path) -> dict:
@@ -175,7 +178,7 @@ def whole_seeds(found: dict[str, dict], folds: int = N_FOLDS) -> list[int]:
     need = [(t, a, k) for t in TRAIN_SETS for a in unseen(t) for k in range(folds)]
     seeds = sorted({int(re.search(r"_s(\d+)_f\d+/", key)[1]) for key in found})
     return [s for s in seeds
-            if all(f"{'+'.join(t)}_s{s}_f{k}/{a}" in found for t, a, k in need)]  # fmt: skip
+            if all(f"{SEP.join(t)}_s{s}_f{k}/{a}" in found for t, a, k in need)]  # fmt: skip
 
 
 def report(args) -> int:
@@ -190,7 +193,7 @@ def report(args) -> int:
         raise SystemExit("no seed has every model: nothing to report")
 
     def pooled(agents: tuple[str, ...], test: str) -> list[dict]:
-        names = [[f"{'+'.join(agents)}_s{s}_f{k}/{test}" for k in range(N_FOLDS)] for s in seeds]
+        names = [[f"{SEP.join(agents)}_s{s}_f{k}/{test}" for k in range(N_FOLDS)] for s in seeds]
         return [pool_reports([found[n] for n in fold_names], n_boot=0) for fold_names in names]
 
     two = {a: [pooled(tuple(unseen((a,))), a)] for a in AGENTS}
@@ -199,7 +202,7 @@ def report(args) -> int:
     for a in AGENTS:  # each single agent's models on their own, and errors by category
         for b, reports in zip(unseen((a,)), one[a], strict=True):
             result[f"{b}_to_{a}"] = spread(reports)
-        result[f"{'+'.join(unseen((a,)))}_to_{a}"] = spread(two[a][0])
+        result[f"{SEP.join(unseen((a,)))}_to_{a}"] = spread(two[a][0])
     rules = {
         a: rule_reports([RAW[b] for b in unseen((a,))], N_FOLDS, 0, 0, RAW[a],
                         GROUP_MAP, GROUP_MAP)  # fmt: skip
