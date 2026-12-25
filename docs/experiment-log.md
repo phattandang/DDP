@@ -31,7 +31,35 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Whether pretraining also hurts on this agent is a separate question that needs GPU time. If it is asked, it uses the recipe of the comparison below unchanged.
 - Limits known now: agent and model change together, so a miss cannot be blamed on either; same machine and same tasks; if a request limit spreads the collection over days, agent and benign runs still share each round.
 - Collected 2026-12-24 evening PST, matrix at `b2bfeae`: 186 of 186 runs in 85 min, one sitting, 0 rejected, 62 workloads x 3, 0 lost events, 2 truncated fields. 30 of 30 OpenCode runs finished, exited 0 and passed their post-check (median 24 s, range 12-133; 178 turns; cost 0; no request limit hit). Checked from `meta.json` and the agents' logs only: no trace was looked at and nothing is scored yet.
-- Next: score once, exactly as fixed above.
+- Scored 2026-12-25, once, as fixed above, code at `c280f1b`. Control first: fold 0 of both logged directions, scored again with this code, gives exactly the logged scores.
+- Result (30 agent and 156 benign runs per row; seed 0 fold models):
+
+  | | recall (Wilson 95%) | FPR on fresh benign (95% CI) | precision at 1% |
+  |---|---|---|---|
+  | Claude to OpenCode, `neutral` (primary) | 30/30 = 1.00 [0.89, 1.00] | 0.064 [0.012, 0.125] | 0.136 |
+  | rule: process count (fit on v1) | 30/30 | 0.135 [0.042, 0.240] | 0.070 |
+  | rule: LLM host contacted (fit on v1) | 30/30 | 0.077 [0.018, 0.157] | 0.116 |
+  | rule: event count (fit on v1) | 30/30 | 0.231 [0.132, 0.347] | 0.042 |
+  | rule: duration (fit on v1) | 29/30 | 0.385 [0.246, 0.519] | 0.025 |
+  | Codex to OpenCode, `neutral` (secondary) | 20/30 = 0.67 [0.49, 0.81] | 0.083 [0.020, 0.160] | 0.075 |
+  | rule: process count (fit on v1_codex) | 29/30 | 0.058 [0.000, 0.132] | 0.145 |
+  | rule: event count (fit on v1_codex) | 30/30 | 0.250 [0.145, 0.370] | 0.039 |
+  | rule: duration (fit on v1_codex) | 13/30 | 0.372 [0.235, 0.500] | 0.012 |
+
+  - The LLM-host rule fitted on Codex is degenerate, as before (0/30, FPR 0.92).
+  - By task. Claude to OpenCode: 3 of 3 for all ten. Codex to OpenCode: 3 of 3 for add_chunk, cli, docstrings, fix_lint, readme and review; 1 of 3 for add_truncate and fix_tests_pyutils; 0 of 3 for fix_tests_jsutils and table_dependency. Resampling tasks instead of runs gives a recall CI of [0.36, 0.93].
+  - OpenCode scores: median 0.994 (0.943-1.000) from the Claude models, 0.567 (0.107-0.862) from the Codex models.
+  - FPR per category, Claude models: batch 0.09, ci 0.06, cron 0.00, install 0.19, shellsim 0.00. False positives: batch_git_history 3, install_local_tool_venv 3, ci_precommit_pyutils 2, install_npm_global_prefix 2.
+  - FPR per category, Codex models: batch 0.09, ci 0.17, cron 0.00, install 0.15, shellsim 0.00. False positives: batch_git_history 3, ci_doctest_subprocess_pyutils 3, ci_pipeline_pyutils 3, install_npm_packages 3, install_npm_global_prefix 1. (One batch_codemod_pyutils run scored 0.4996, just below the threshold.)
+  - McNemar against the process-count rule: Claude models 18 vs 7 discordant for the model, p = 0.043; Codex models 7 vs 20, for the rule, p = 0.019. That test takes the 3 runs of a workload as independent. They are not: with the signs of whole workloads flipped (added after seeing the result), p = 0.21 and 0.16. Claude models against the LLM-host rule: 12 vs 10, p = 0.84 by workload.
+  - Post-check 30/30, as logged above. Out-of-vocabulary share in OpenCode runs: at most 0.01% of event tokens and 0.5-1.1% of process names in any fold.
+  - Names left in under `neutral`: seven thread names occur only in OpenCode runs (`jitworker`, `jscwarmup`, `t helper thread`, `fff-bg-#`, `fff-git-status`, `fff-watcher-own`, `notify-rs debou`), about 0.8% of events, all `<unk>` to these models. Paths that name OpenCode fall into the general classes.
+- Reading by the fixed rule: Claude to OpenCode transfers. Recall is clear of the bar; the FPR is 10 of 156 where 15 are allowed, but its CI reaches 0.125. Codex to OpenCode does not: 20 of 30 where 24 are needed, 4 short, although resampling tasks does not exclude 0.8.
+- What it does not show: that the model beats a simple rule. From Claude, the process-count and LLM-host rules also catch 30 of 30, and the model's lower FPR is not significant once workloads are the unit. From Codex, the process-count rule does better than the model. The model does not see the host class or DNS (hidden by `neutral`), so its 30/30 is not that rule in disguise.
+- Across the cross-agent tests so far, seed 0: Claude to Codex 22/30, Claude to OpenCode 30/30, Codex to Claude 29/30, Codex to OpenCode 20/30. Whether an unseen agent is caught depends on the pair, so one good pair says little about the next agent.
+- What I distrust: one seed per direction (the same recipe gave 12 to 25 of 30 on Codex over 10 seeds); 10 tasks shared by all agents; one machine; agent and model changed together. The benign workloads are the ones known since v1, and the false positives are mostly the known ones.
+- These sessions are now used: a later score on them is no longer a first look, and no view, threshold or recipe may be chosen on them.
+- Next: train on two agents and test on the third, in all three rotations over several seeds, with view, threshold and recipe unchanged and the rules fitted on the same runs. Fix that design here first. At the earlier comparison's speed, 150 models (3 rotations, 5 folds, 10 seeds) on twice the training data are roughly 0.6 GPU-hours of the free Kaggle quota. That and uploading the OpenCode sessions privately need the owner's approval.
 
 ### 2026-12-23 why did pretraining hurt? Mostly not for the reason given (design fixed before running)
 - Question: is the explanation in the entry below true? It has two parts. (1) The pretrained model fits faster. (2) It misses Codex because it relies on `open:home_other`, a habit of Claude Code.
