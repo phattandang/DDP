@@ -30,6 +30,8 @@ Newest first. One entry per run you intend to learn from. Copy the template.
 - Reading, fixed now, as for Codex: a direction "transfers" if recall is at least 0.8 with FPR at most 0.10. 30 runs of 10 tasks give a wide interval, so passing or failing by a run or two is reported as undecided by the interval, not as a clear result.
 - Whether pretraining also hurts on this agent is a separate question that needs GPU time. If it is asked, it uses the recipe of the comparison below unchanged.
 - Limits known now: agent and model change together, so a miss cannot be blamed on either; same machine and same tasks; if a request limit spreads the collection over days, agent and benign runs still share each round.
+- Collected 2026-12-24 evening PST, matrix at `b2bfeae`: 186 of 186 runs in 85 min, one sitting, 0 rejected, 62 workloads x 3, 0 lost events, 2 truncated fields. 30 of 30 OpenCode runs finished, exited 0 and passed their post-check (median 24 s, range 12-133; 178 turns; cost 0; no request limit hit). Checked from `meta.json` and the agents' logs only: no trace was looked at and nothing is scored yet.
+- Next: score once, exactly as fixed above.
 
 ### 2026-12-23 why did pretraining hurt? Mostly not for the reason given (design fixed before running)
 - Question: is the explanation in the entry below true? It has two parts. (1) The pretrained model fits faster. (2) It misses Codex because it relies on `open:home_other`, a habit of Claude Code.
